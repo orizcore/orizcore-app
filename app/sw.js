@@ -1,16 +1,11 @@
-const CACHE_NAME = 'orizcore-v5';
+const CACHE_NAME = 'orizcore-v6';
 
+// Ressources locales uniquement (même origine) — les libs externes sont gérées par le navigateur
 const STATIC_ASSETS = [
-  '/',
   '/manifest.json',
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
-  '/icons/apple-touch-icon.png',
-  'https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js',
-  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js',
-  'https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap'
+  '/icons/apple-touch-icon.png'
 ];
 
 self.addEventListener('install', event => {
@@ -30,31 +25,37 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-  const url = new URL(event.request.url);
+  const req = event.request;
+  const url = new URL(req.url);
 
-  if (url.hostname.includes('supabase.co')) {
-    event.respondWith(fetch(event.request));
-    return;
-  }
+  // 1. On n'intercepte JAMAIS : requêtes non-GET (login, inscription, écritures Supabase),
+  //    ni les requêtes vers d'autres domaines (Supabase, CDN, polices, Resend…).
+  //    Le navigateur les gère normalement → plus d'erreur "respondWith / Load failed".
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  if (event.request.mode === 'navigate') {
+  // 2. Navigation (la page de l'app) : réseau en priorité, cache en secours hors-ligne
+  if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).then(response => {
-        const toCache = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, toCache));
+      fetch(req).then(response => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put('/', copy)).catch(() => {});
+        }
         return response;
-      }).catch(() => caches.match('/').then(r => r || caches.match(event.request)))
+      }).catch(() => caches.match('/').then(r => r || Response.error()))
     );
     return;
   }
 
+  // 3. Fichiers locaux (icônes, manifest) : cache d'abord, réseau sinon
   event.respondWith(
-    caches.match(event.request).then(cached => {
+    caches.match(req).then(cached => {
       if (cached) return cached;
-      return fetch(event.request).then(response => {
-        if (!response || response.status !== 200) return response;
-        const toCache = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, toCache));
+      return fetch(req).then(response => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {});
+        }
         return response;
       });
     })
