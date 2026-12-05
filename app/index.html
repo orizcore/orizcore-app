@@ -353,6 +353,62 @@ function GraphLine({data,color='#2563EB',label,format}){
 }
 
 
+function GraphPatrimoine({data}){
+  const SERIES=[
+    {k:'total',label:'Patrimoine',color:'#0B1437',w:3},
+    {k:'cc',label:'Comptes courants',color:'#2563EB',w:2.2},
+    {k:'ep',label:'Épargne',color:'#10B981',w:2.2},
+    {k:'pl',label:'Investissement',color:'#D4A017',w:2.2}
+  ];
+  const [vis,setVis]=useState({total:true,cc:true,ep:true,pl:true});
+  const [hover,setHover]=useState(null);
+  if(!data||data.length<2) return <div style={{textAlign:'center',padding:'24px 0',color:'#94A3B8',fontSize:13}}>Ajoute au moins 2 mois pour voir le graphique</div>;
+  const W=320,H=130,PL=36,PR=8,PT=8,PB=4;
+  const active=SERIES.filter(s=>vis[s.k]);
+  const allVals=active.flatMap(s=>data.map(d=>d[s.k]));
+  let min=allVals.length?Math.min(...allVals):0,max=allVals.length?Math.max(...allVals):1;
+  if(max===min){max+=1;min-=1;}
+  const pad=(max-min)*0.08;min-=pad;max+=pad;
+  const range=max-min;
+  const x=i=>PL+(i/(data.length-1))*(W-PL-PR);
+  const y=v=>PT+(1-(v-min)/range)*(H-PT-PB);
+  const ticks=[0,0.5,1].map(t=>min+(max-min)*t);
+  const step=Math.ceil(data.length/6);
+  const shown=hover!==null?data[hover]:data[data.length-1];
+  return(<div>
+    <div style={{fontSize:12,fontWeight:600,color:'#1E293B',textTransform:'uppercase',letterSpacing:'0.5px',marginBottom:10}}>Évolution du patrimoine</div>
+    <div style={{display:'flex',flexWrap:'wrap',gap:'4px 14px',minHeight:34,marginBottom:6,alignItems:'center'}}>
+      <span style={{fontSize:11,fontWeight:700,color:'#64748B'}}>{shown.label}</span>
+      {active.map(s=><span key={s.k} style={{fontSize:13,fontWeight:700,color:s.color}}>{fmtK(shown[s.k])}</span>)}
+    </div>
+    {active.length===0
+      ?<div style={{textAlign:'center',padding:'32px 0',color:'#94A3B8',fontSize:13}}>Coche une case pour afficher une courbe</div>
+      :<svg viewBox={`0 0 ${W} ${H+16}`} style={{width:'100%',height:170,overflow:'visible'}} onMouseLeave={()=>setHover(null)}>
+        {ticks.map((t,i)=><g key={i}>
+          <line x1={PL} x2={W-PR} y1={y(t)} y2={y(t)} stroke="#E2E8F0" strokeWidth="1" strokeDasharray="3 3"/>
+          <text x={PL-6} y={y(t)+3} textAnchor="end" fontSize="9" fill="#9CA3AF">{fmtK(t)}</text>
+        </g>)}
+        {hover!==null&&<line x1={x(hover)} x2={x(hover)} y1={PT} y2={H-PB} stroke="#94A3B8" strokeWidth="1"/>}
+        {active.map(s=><g key={s.k}>
+          <polyline points={data.map((d,i)=>`${x(i)},${y(d[s.k])}`).join(' ')} fill="none" stroke={s.color} strokeWidth={s.w} strokeLinecap="round" strokeLinejoin="round"/>
+          {data.map((d,i)=><circle key={i} cx={x(i)} cy={y(d[s.k])} r={hover===i?5:2.8} fill={hover===i?'white':s.color} stroke={s.color} strokeWidth={hover===i?2.2:1}/>)}
+        </g>)}
+        {data.map((d,i)=>(i%step===0||i===data.length-1)&&<text key={i} x={x(i)} y={H+10} textAnchor={i===0?'start':i===data.length-1?'end':'middle'} fontSize="9" fill="#9CA3AF">{d.label}</text>)}
+        {data.map((d,i)=>{const w=(W-PL-PR)/(data.length-1);return <rect key={i} x={x(i)-w/2} y={0} width={w} height={H} fill="transparent" style={{cursor:'pointer'}} onMouseEnter={()=>setHover(i)} onTouchStart={()=>setHover(i)} onClick={()=>setHover(i)}/>;})}
+      </svg>}
+    <div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:12}}>
+      {SERIES.map(s=>{const on=vis[s.k];return(
+        <button key={s.k} onClick={()=>setVis(v=>({...v,[s.k]:!v[s.k]}))} aria-pressed={on}
+          style={{display:'flex',alignItems:'center',gap:6,padding:'5px 10px',borderRadius:20,cursor:'pointer',fontFamily:'inherit',fontSize:12,fontWeight:600,
+            border:`1.5px solid ${on?s.color:'#CBD5E1'}`,background:on?s.color+'14':'white',color:on?'#1E293B':'#94A3B8',transition:'all 0.15s'}}>
+          <span style={{width:14,height:14,borderRadius:4,border:`1.5px solid ${on?s.color:'#CBD5E1'}`,background:on?s.color:'white',display:'flex',alignItems:'center',justifyContent:'center',color:'white',fontSize:10,lineHeight:1}}>{on?'✓':''}</span>
+          {s.label}
+        </button>);})}
+    </div>
+  </div>);
+}
+
+
 const CATS_REVENUS=['Salaire','CAF','Pension alimentaire','Allocations','Loyers perçus','Auto-entrepreneur','Freelance','Retraite','Autre'];
 
 function RevenusEditor({revenus,onChange}){
@@ -626,33 +682,81 @@ function NouveauProjetForm({revenusLibres,onSave,onCancel}){
 }
 
 
+// ── Calcul type Excel : "=2000+150-30", "2000+150", "(1200+300)/2"… ──────────
+function evalAmount(raw){
+  if(raw==null) return null;
+  let s=String(raw).trim();
+  if(s==='') return 0;
+  if(s[0]==='=') s=s.slice(1);
+  s=s.replace(/\s/g,'').replace(/€/g,'').replace(/,/g,'.').replace(/[×xX]/g,'*').replace(/[÷:]/g,'/').replace(/[−–—]/g,'-');
+  if(!/^[0-9+\-*\/().]+$/.test(s)) return null;
+  let i=0;
+  function parseExpr(){let v=parseTerm();while(s[i]==='+'||s[i]==='-'){const op=s[i++];const r=parseTerm();v=op==='+'?v+r:v-r;}return v;}
+  function parseTerm(){let v=parseFactor();while(s[i]==='*'||s[i]==='/'){const op=s[i++];const r=parseFactor();if(op==='/'){if(r===0)throw new Error('div0');v=v/r;}else v=v*r;}return v;}
+  function parseFactor(){
+    if(s[i]==='-'){i++;return -parseFactor();}
+    if(s[i]==='+'){i++;return parseFactor();}
+    if(s[i]==='('){i++;const v=parseExpr();if(s[i]!==')')throw new Error('paren');i++;return v;}
+    const m=/^(\d+\.?\d*|\.\d+)/.exec(s.slice(i));
+    if(!m) throw new Error('num');
+    i+=m[0].length;
+    return parseFloat(m[0]);
+  }
+  try{const v=parseExpr();if(i!==s.length||!isFinite(v))return null;return Math.round(v);}catch(e){return null;}
+}
+
+// Case montant : accepte un nombre ou un calcul, affiche le résultat en quittant la case
+function AmountInput({value,onCommit,placeholder,accent,pad,bg,emptyWhenZero}){
+  const show=v=>(emptyWhenZero&&!v)?'':String(v==null?0:v);
+  const [txt,setTxt]=useState(show(value));
+  const [focus,setFocus]=useState(false);
+  useEffect(()=>{if(!focus)setTxt(show(value));},[value,focus]);
+  const t=txt.trim();
+  const isCalc=t.charAt(0)==='='||/.[+\-*\/×÷xX:−–]/.test(t.replace(/^=/,'').replace(/\s/g,''));
+  const res=t===''?null:evalAmount(txt);
+  const bad=focus&&isCalc&&res===null;
+  return(<div style={{position:'relative'}}>
+    <input type="text" inputMode="text" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} enterKeyHint="done"
+      value={txt}
+      placeholder={focus&&value?String(value):(placeholder||'0')}
+      onFocus={()=>{setFocus(true);setTxt('');}}
+      onChange={e=>{
+        let v=e.target.value;
+        // Premier caractère = opérateur : on repart du montant déjà affiché (ex : +150)
+        if(txt===''&&/^[+\-*\/×÷]/.test(v)&&value) v=String(value)+v;
+        setTxt(v);
+        if(v.trim()!==''){const r=evalAmount(v);if(r!==null&&r!==value)onCommit(r);}
+      }}
+      onBlur={()=>setFocus(false)}
+      onKeyDown={e=>{if(e.key==='Enter')e.target.blur();}}
+      style={{width:'100%',boxSizing:'border-box',padding:pad||'6px 28px 6px 8px',border:`1.5px solid ${bad?'#EF4444':focus?(accent||'#2563EB'):'#E5E7EB'}`,borderRadius:8,fontSize:13,fontFamily:'inherit',background:bg||'#fff',outline:'none'}}/>
+    <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8',fontWeight:600,pointerEvents:'none'}}>€</span>
+    {focus&&isCalc&&t!==''&&<div style={{position:'absolute',top:'100%',right:0,marginTop:3,zIndex:20,background:bad?'#B91C1C':'#0B1437',color:'#fff',fontSize:11,fontWeight:600,padding:'3px 8px',borderRadius:6,whiteSpace:'nowrap',boxShadow:'0 2px 8px rgba(0,0,0,0.2)'}}>{res===null?'Calcul invalide':'= '+fmt(res)}</div>}
+  </div>);
+}
+
 function ComptesEditor({comptes,onChange}){
   const [showAdd,setShowAdd]=useState(false);
   const [newNom,setNewNom]=useState('');
-  const [newMontant,setNewMontant]=useState('');
+  const [newMontant,setNewMontant]=useState(0);
   const total=comptes.reduce((s,c)=>s+(c.montant||0),0);
 
   function add(){
-    const m=parseAmount(newMontant);
-    if(!newNom.trim()||!m) return;
-    onChange([...comptes,{nom:newNom.trim(),montant:m}]);
-    setNewNom('');setNewMontant('');setShowAdd(false);
+    if(!newNom.trim()||!newMontant) return;
+    onChange([...comptes,{nom:newNom.trim(),montant:newMontant}]);
+    setNewNom('');setNewMontant(0);setShowAdd(false);
   }
   function remove(i){onChange(comptes.filter((_,idx)=>idx!==i));}
-  function update(i,val){
-    const u=[...comptes];u[i]={...u[i],montant:parseAmount(val)||0};onChange(u);
+  function update(i,v){
+    const u=[...comptes];u[i]={...u[i],montant:v};onChange(u);
   }
 
   return(<div>
     {comptes.map((c,i)=>(
       <div key={i} style={{display:'flex',alignItems:'center',gap:8,marginBottom:8,background:'#F7F9FC',borderRadius:10,padding:'10px 12px',border:'1px solid rgba(11,20,55,0.05)'}}>
         <span style={{flex:1,fontSize:13,fontWeight:600,color:'#1E293B'}}>{c.nom}</span>
-        <div style={{position:'relative',width:110}}>
-          <input type="number" defaultValue={c.montant}
-            onBlur={e=>update(i,e.target.value)}
-            style={{width:'100%',padding:'6px 28px 6px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit',background:'#fff'}}
-            onFocus={e=>e.target.style.borderColor='#2563EB'} />
-          <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8',fontWeight:600}}>€</span>
+        <div style={{width:110}}>
+          <AmountInput value={c.montant||0} onCommit={v=>update(i,v)} accent="#2563EB"/>
         </div>
         <button onClick={()=>remove(i)} style={{background:'none',border:'none',color:'#D1D5DB',cursor:'pointer',fontSize:18,padding:'0 2px',lineHeight:1}}>×</button>
       </div>
@@ -665,19 +769,16 @@ function ComptesEditor({comptes,onChange}){
       <div style={{background:'#F7F9FC',border:'1.5px solid #E5E7EB',borderRadius:12,padding:'12px',marginBottom:8}}>
         <div style={{display:'flex',gap:8,marginBottom:8}}>
           <input value={newNom} onChange={e=>setNewNom(e.target.value)} placeholder="Ex : Compte principal"
-            style={{flex:1,padding:'9px 12px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit'}}
+            style={{flex:1,minWidth:0,padding:'9px 12px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit'}}
             onFocus={e=>e.target.style.borderColor='#2563EB'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-          <div style={{position:'relative',width:110}}>
-            <input type="number" value={newMontant} onChange={e=>setNewMontant(e.target.value)} placeholder="0"
-              style={{width:'100%',padding:'9px 28px 9px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit'}}
-              onFocus={e=>e.target.style.borderColor='#2563EB'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-            <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8'}}>€</span>
+          <div style={{width:110}}>
+            <AmountInput value={newMontant} onCommit={setNewMontant} accent="#2563EB" pad="9px 28px 9px 8px" emptyWhenZero/>
           </div>
         </div>
         <div style={{display:'flex',gap:8}}>
           <button onClick={add} disabled={!newNom.trim()||!newMontant}
             style={{flex:1,padding:'8px',borderRadius:8,border:'none',fontWeight:700,fontSize:12,cursor:'pointer',background:(!newNom.trim()||!newMontant)?'#E5E7EB':'#0B1437',color:(!newNom.trim()||!newMontant)?'#94A3B8':'white'}}>✓ Ajouter</button>
-          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewMontant('');}}
+          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewMontant(0);}}
             style={{flex:1,padding:'8px',borderRadius:8,border:'1px solid #E5E7EB',fontWeight:600,fontSize:12,cursor:'pointer',background:'transparent',color:'#64748B'}}>Annuler</button>
         </div>
       </div>
@@ -693,22 +794,21 @@ function ComptesEditor({comptes,onChange}){
 function InvestissementsEditor({investissements,onChange}){
   const [showAdd,setShowAdd]=useState(false);
   const [newNom,setNewNom]=useState('');
-  const [newInvesti,setNewInvesti]=useState('');
-  const [newValeur,setNewValeur]=useState('');
+  const [newInvesti,setNewInvesti]=useState(0);
+  const [newValeur,setNewValeur]=useState(0);
   const totalInvesti=investissements.reduce((s,i)=>s+(i.investi||0),0);
   const totalValeur=investissements.reduce((s,i)=>s+(i.valeur!=null?i.valeur:i.investi||0),0);
   const pv=totalValeur-totalInvesti;
 
   function add(){
-    const inv=parseAmount(newInvesti);
-    if(!newNom.trim()||!inv) return;
-    const val=newValeur?parseAmount(newValeur):inv;
-    onChange([...investissements,{nom:newNom.trim(),investi:inv,valeur:val}]);
-    setNewNom('');setNewInvesti('');setNewValeur('');setShowAdd(false);
+    if(!newNom.trim()||!newInvesti) return;
+    const val=newValeur?newValeur:newInvesti;
+    onChange([...investissements,{nom:newNom.trim(),investi:newInvesti,valeur:val}]);
+    setNewNom('');setNewInvesti(0);setNewValeur(0);setShowAdd(false);
   }
   function remove(i){onChange(investissements.filter((_,idx)=>idx!==i));}
-  function updateInvesti(i,val){const u=[...investissements];u[i]={...u[i],investi:parseAmount(val)||0};onChange(u);}
-  function updateValeur(i,val){const u=[...investissements];u[i]={...u[i],valeur:parseAmount(val)||0};onChange(u);}
+  function updateInvesti(i,v){const u=[...investissements];u[i]={...u[i],investi:v};onChange(u);}
+  function updateValeur(i,v){const u=[...investissements];u[i]={...u[i],valeur:v};onChange(u);}
 
   return(<div>
     {investissements.map((inv,i)=>(
@@ -718,25 +818,13 @@ function InvestissementsEditor({investissements,onChange}){
           <button onClick={()=>remove(i)} style={{background:'none',border:'none',color:'#D1D5DB',cursor:'pointer',fontSize:18,lineHeight:1}}>×</button>
         </div>
         <div style={{display:'flex',gap:8}}>
-          <div style={{flex:1}}>
+          <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi (hors +/-)</label>
-            <div style={{position:'relative'}}>
-              <input type="number" defaultValue={inv.investi}
-                onBlur={e=>updateInvesti(i,e.target.value)}
-                style={{width:'100%',padding:'7px 28px 7px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit',background:'#fff'}}
-                onFocus={e=>e.target.style.borderColor='#2563EB'} />
-              <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8'}}>€</span>
-            </div>
+            <AmountInput value={inv.investi||0} onCommit={v=>updateInvesti(i,v)} accent="#2563EB" pad="7px 28px 7px 8px"/>
           </div>
-          <div style={{flex:1}}>
+          <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Valeur actuelle</label>
-            <div style={{position:'relative'}}>
-              <input type="number" defaultValue={inv.valeur!=null?inv.valeur:inv.investi}
-                onBlur={e=>updateValeur(i,e.target.value)}
-                style={{width:'100%',padding:'7px 28px 7px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit',background:'#fff'}}
-                onFocus={e=>e.target.style.borderColor='#D4A017'} />
-              <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8'}}>€</span>
-            </div>
+            <AmountInput value={inv.valeur!=null?inv.valeur:(inv.investi||0)} onCommit={v=>updateValeur(i,v)} accent="#D4A017" pad="7px 28px 7px 8px"/>
           </div>
         </div>
       </div>
@@ -754,33 +842,23 @@ function InvestissementsEditor({investissements,onChange}){
     {showAdd?(
       <div style={{background:'#F7F9FC',border:'1.5px solid #E5E7EB',borderRadius:12,padding:'12px',marginBottom:8}}>
         <input value={newNom} onChange={e=>setNewNom(e.target.value)} placeholder="Ex : PEA, CTO, Crypto…"
-          style={{width:'100%',padding:'9px 12px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit',marginBottom:8}}
+          style={{width:'100%',padding:'9px 12px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit',marginBottom:8,boxSizing:'border-box'}}
           onFocus={e=>e.target.style.borderColor='#2563EB'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
         <div style={{display:'flex',gap:8,marginBottom:8}}>
-          <div style={{flex:1}}>
+          <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi (hors +/-)</label>
-            <div style={{position:'relative'}}>
-              <input type="number" value={newInvesti} onChange={e=>setNewInvesti(e.target.value)} placeholder="0"
-                style={{width:'100%',padding:'8px 28px 8px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit'}}
-                onFocus={e=>e.target.style.borderColor='#2563EB'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-              <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8'}}>€</span>
-            </div>
+            <AmountInput value={newInvesti} onCommit={setNewInvesti} accent="#2563EB" pad="8px 28px 8px 8px" emptyWhenZero/>
           </div>
-          <div style={{flex:1}}>
+          <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Valeur actuelle</label>
-            <div style={{position:'relative'}}>
-              <input type="number" value={newValeur} onChange={e=>setNewValeur(e.target.value)} placeholder="= investi si vide"
-                style={{width:'100%',padding:'8px 28px 8px 8px',border:'1.5px solid #E5E7EB',borderRadius:8,fontSize:13,fontFamily:'inherit'}}
-                onFocus={e=>e.target.style.borderColor='#D4A017'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-              <span style={{position:'absolute',right:8,top:'50%',transform:'translateY(-50%)',fontSize:11,color:'#94A3B8'}}>€</span>
-            </div>
+            <AmountInput value={newValeur} onCommit={setNewValeur} accent="#D4A017" pad="8px 28px 8px 8px" placeholder="= investi" emptyWhenZero/>
           </div>
         </div>
         <div style={{display:'flex',gap:8}}>
           <button onClick={add} disabled={!newNom.trim()||!newInvesti}
             style={{flex:1,padding:'8px',borderRadius:8,border:'none',fontWeight:700,fontSize:12,cursor:'pointer',
               background:(!newNom.trim()||!newInvesti)?'#E5E7EB':'#0B1437',color:(!newNom.trim()||!newInvesti)?'#94A3B8':'white'}}>✓ Ajouter</button>
-          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewInvesti('');setNewValeur('');}}
+          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewInvesti(0);setNewValeur(0);}}
             style={{flex:1,padding:'8px',borderRadius:8,border:'1px solid #E5E7EB',fontWeight:600,fontSize:12,cursor:'pointer',background:'transparent',color:'#64748B'}}>Annuler</button>
         </div>
       </div>
@@ -1760,10 +1838,27 @@ function AuthScreen({onConnect}){
 function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
   const now=new Date();
   const [mois,setMois]=useState(`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`);
-  // Pré-charger depuis params si config sauvegardée
-  const initComptes=params?.comptes_config?JSON.parse(params.comptes_config).map(n=>({nom:n,montant:0})):[{nom:'Compte courant',montant:0}];
-  const initEpargnes=params?.epargnes_config?JSON.parse(params.epargnes_config).map(n=>({nom:n,montant:0})):[{nom:'Livret A',montant:0}];
-  const initInvests=params?.investissements_config?JSON.parse(params.investissements_config).map(n=>({nom:n,investi:0,valeur:0})):[{nom:'PEA',investi:0,valeur:0}];
+  // Pré-remplir avec le dernier bilan : mêmes comptes, mêmes montants (modifiables)
+  const lastB=[...bilans].sort((a,b)=>a.mois.localeCompare(b.mois)).at(-1);
+  const parseJ=s=>{try{const v=s?JSON.parse(s):null;return Array.isArray(v)?v:null;}catch(e){return null;}};
+  function buildList(detailStr,cfgStr,mk,fromTotal,defaultName,totalName){
+    const det=parseJ(detailStr)||[];
+    const cfg=parseJ(cfgStr)||[];
+    if(det.length){const list=det.map(d=>mk(d.nom,d));cfg.forEach(n=>{if(!list.some(x=>x.nom===n))list.push(mk(n,null));});return list;}
+    if(cfg.length===1&&lastB) return [fromTotal(cfg[0])];
+    if(cfg.length) return cfg.map(n=>mk(n,null));
+    if(lastB) return [fromTotal(totalName)];
+    return [mk(defaultName,null)];
+  }
+  const initComptes=buildList(lastB?.comptes_detail,params?.comptes_config,
+    (n,d)=>({nom:n,montant:d?(d.montant||0):0}),
+    n=>({nom:n,montant:lastB.compte_courant||0}),'Compte courant','Compte courant');
+  const initEpargnes=buildList(lastB?.epargne_detail,params?.epargnes_config,
+    (n,d)=>({nom:n,montant:d?(d.montant||0):0}),
+    n=>({nom:n,montant:lastB.epargne||0}),'Livret A','Épargne');
+  const initInvests=buildList(lastB?.investissements_detail,params?.investissements_config,
+    (n,d)=>({nom:n,investi:d?(d.investi||0):0,valeur:d?(d.valeur!=null?d.valeur:(d.investi||0)):0}),
+    n=>({nom:n,investi:lastB.placement||0,valeur:lastB.placement_valeur!=null?lastB.placement_valeur:(lastB.placement||0)}),'PEA','Investissements');
   const [comptes,setComptes]=useState(initComptes);
   const [epargnes,setEpargnes]=useState(initEpargnes);
   const [investissements,setInvestissements]=useState(initInvests);
@@ -1821,6 +1916,7 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
       </Card>
       <Card style={{marginBottom:14}}>
         <h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.5px'}}>💳 Mes soldes actuels</h3>
+        <p style={{fontSize:12,color:'#64748B',marginBottom:14,lineHeight:1.5}}>💡 Les montants du mois dernier sont repris. Touche une case pour la modifier, ou tape un calcul : <strong>2000+150-30</strong></p>
         <div style={{marginBottom:14}}>
           <label style={{fontSize:11,fontWeight:700,color:'#6B7280',display:'block',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.7px'}}>💳 Comptes courants</label>
           <ComptesEditor comptes={comptes} onChange={setComptes}/>
@@ -1935,6 +2031,7 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
   const graphPat=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.compte_courant+b.epargne+(b.placement_valeur!=null?b.placement_valeur:b.placement)}));
   const graphEp=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.epargne}));
   const graphPl=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.placement}));
+  const graphPatAll=sorted.map(b=>{const cc=b.compte_courant||0,ep=b.epargne||0,pl=(b.placement_valeur!=null?b.placement_valeur:b.placement)||0;return{label:moisLabel(b.mois).split(' ')[0],cc,ep,pl,total:cc+ep+pl};});
   const lastPat=last?{cc:last.compte_courant||0,ep:last.epargne||0,pl:(last.placement_valeur!=null?last.placement_valeur:last.placement)||0}:{cc:0,ep:0,pl:0};
   const donutPatData=[{label:'Compte courant',value:lastPat.cc,color:'#2563EB'},{label:'Épargne',value:lastPat.ep,color:'#10B981'},{label:'Investissements',value:lastPat.pl,color:'#D4A017'}].filter(d=>d.value>0);
   const donutEffortData=[{label:'Épargne totale',value:sorted.at(-1)?.epargne||0,color:'#10B981'},{label:'Total investi',value:(sorted.at(-1)?.placement_valeur??sorted.at(-1)?.placement)||0,color:'#D4A017'}].filter(d=>d.value>0);
@@ -2055,9 +2152,9 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
       {activeTab==='graphiques'&&<>
         {/* ─── Graphiques linéaires ─── */}
         <Card style={{marginBottom:14}}><GraphLine data={graphScores} color="#2E5FA3" label="Score de discipline" format={v=>`${Math.round(v)}/100`}/></Card>
-        <Card style={{marginBottom:14}}><GraphLine data={graphPat} color="#0B1437" label="Patrimoine total" format={fmtK}/></Card>
+        <Card style={{marginBottom:14}}><GraphPatrimoine data={graphPatAll}/></Card>
 
-        {/* ─── Donuts ici, entre patrimoine et épargne ─── */}
+        {/* ─── Donuts ─── */}
         {last&&donutPatData.length>0&&<Card style={{marginBottom:14}}>
           <GraphDonut data={donutPatData} label="Répartition du patrimoine"/>
         </Card>}
@@ -2065,8 +2162,6 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
           <GraphDonut data={donutEffortData} label="Épargne vs Investissement"/>
         </Card>}
 
-        <Card style={{marginBottom:14}}><GraphLine data={graphEp} color="#10B981" label="Épargne" format={fmtK}/></Card>
-        <Card style={{marginBottom:14}}><GraphLine data={graphPl} color="#D4A017" label="Investissements" format={fmtK}/></Card>
       </>}
       {activeTab==='badges'&&<BadgesSection bilans={bilans} params={params}/>}
     </div>
