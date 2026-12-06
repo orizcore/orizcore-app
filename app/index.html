@@ -100,7 +100,31 @@ const supabase = createClient(
 function parseAmount(val) { const s=String(val).replace(/ /g,'').replace(',','.'); const n=parseFloat(s); return isNaN(n)?0:Math.round(n); }
 function parseCharges(str) { try{return JSON.parse(str||'[]');}catch(e){return [];} }
 function fmt(n) { return Number(n||0).toLocaleString('fr-FR')+' €'; }
-function fmtK(n) { const v=Number(n||0); if(v>=1000000) return (v/1000000).toFixed(1).replace('.',',')+' M€'; if(v>=1000) return (v/1000).toFixed(0)+' k€'; return fmt(v); }
+function fmtK(n) { const v=Number(n||0); const a=Math.abs(v); if(a>=1000000) return (v/1000000).toFixed(1).replace('.',',')+' M€'; if(a>=1000) return (Math.round(v/100)/10).toFixed(1).replace('.',',').replace(/,0$/,'')+' k€'; return fmt(v); }
+// Valeur actuelle d'un investissement : si la valeur n'est pas renseignée (vide ou 0 alors que de l'argent a été investi), on compte le total investi
+function plValeurOf(i) { const inv=i.investi||0; const v=i.valeur; return (v==null||(v===0&&inv>0))?inv:v; }
+function parseDet(str) { try{const v=str?JSON.parse(str):null;return Array.isArray(v)?v:null;}catch(e){return null;} }
+// Source unique pour le patrimoine : additionne TOUS les comptes, livrets/épargnes et investissements saisis
+function bilanParts(b) {
+  if(!b) return {cc:0,ep:0,plInvesti:0,pl:0,total:0};
+  const dc=parseDet(b.comptes_detail),de=parseDet(b.epargne_detail),di=parseDet(b.investissements_detail);
+  const cc=dc?dc.reduce((t,c)=>t+(Number(c.montant)||0),0):(b.compte_courant||0);
+  const ep=de?de.reduce((t,c)=>t+(Number(c.montant)||0),0):(b.epargne||0);
+  const plInvesti=di?di.reduce((t,i)=>t+(Number(i.investi)||0),0):(b.placement||0);
+  const pl=di?di.reduce((t,i)=>t+plValeurOf(i),0):((b.placement_valeur!=null)?b.placement_valeur:(b.placement||0));
+  return {cc,ep,plInvesti,pl,total:cc+ep+pl};
+}
+// Normalise les investissements : base (total investi avant ce mois) + investi ce mois = total investi
+function normInvests(list,prevBilan) {
+  const pd=prevBilan?parseDet(prevBilan.investissements_detail):null;
+  return list.map(e=>{
+    if(e.base!=null&&e.investi_mois!=null) return e;
+    let base=0;
+    if(pd){const m=pd.find(x=>x.nom===e.nom);base=m?(m.investi||0):0;}
+    else if(prevBilan&&list.length===1) base=prevBilan.placement||0;
+    return {...e,base,investi_mois:(e.investi||0)-base,vb:e.valeur!=null?e.valeur:0,vt:true};
+  });
+}
 function moisLabel(m) { if(!m) return '—'; const [y,mo]=m.split('-'); return ['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'][parseInt(mo)-1]+' '+y; }
 function scoreColor(s) { if(s>=90) return '#10B981'; if(s>=70) return '#3B82F6'; if(s>=50) return '#F59E0B'; return '#EF4444'; }
 function scoreLabel(s) { if(s>=90) return 'Excellent 🏆'; if(s>=70) return 'Bonne gestion 👍'; if(s>=50) return 'À améliorer 📈'; return 'Plan peu respecté 💪'; }
@@ -112,8 +136,8 @@ function calcScore(bilan,params,prevBilan) {
   // Fallback sur placement si placement_valeur est absent (anciens bilans avant cette distinction)
   const plValeur=(bilan.placement_valeur!=null)?bilan.placement_valeur:bilan.placement;
   const prevPlValeur=prevBilan?((prevBilan.placement_valeur!=null)?prevBilan.placement_valeur:prevBilan.placement):null;
-  const pat=bilan.compte_courant+bilan.epargne+plValeur;
-  const prevPat=prevBilan?prevBilan.compte_courant+prevBilan.epargne+prevPlValeur:null;
+  const pat=bilanParts(bilan).total;
+  const prevPat=prevBilan?bilanParts(prevBilan).total:null;
   const deltaEp=prevBilan?bilan.epargne-prevBilan.epargne:bilan.epargne;
   const deltaPl=prevBilan?bilan.placement-prevBilan.placement:bilan.placement;
   // Chaque bilan garde un "instantané" de ses objectifs au moment de sa création.
@@ -127,27 +151,24 @@ function calcScore(bilan,params,prevBilan) {
   return {score,details,patrimoine:pat,deltaEp,deltaPl};
 }
 
-function calcBadges(bilans,params) {
+function calcBadges(bilans,params,projets) {
   const sorted=[...bilans].sort((a,b)=>a.mois.localeCompare(b.mois));
   const last=sorted.at(-1);
   const scores=sorted.map((b,i)=>calcScore(b,params,sorted[i-1]||null).score);
   const maxScore=Math.max(...scores,0);
-  const placement=last?.placement||0; const epargne=last?.epargne||0;
-  const objInvest=params?.objectif_montant||0; const objEpargne=params?.objectif_epargne_montant||0;
-  const progInvest=objInvest>0?Math.min(100,Math.round(placement/objInvest*100)):0;
-  const progEpargne=objEpargne>0?Math.min(100,Math.round(epargne/objEpargne*100)):0;
+  const done=(projets||[]).filter(p=>p.accompli);
   let streak=0; for(let i=scores.length-1;i>=0;i--){if(scores[i]>=50)streak++;else break;}
   const badges=[
     {id:'premier',emoji:'🚀',label:'Premier bilan',desc:'Premier mois renseigné',ok:bilans.length>=1},
     {id:'trois',emoji:'📅',label:'3 mois de suite',desc:'3 mois consécutifs score ≥ 50',ok:streak>=3},
     {id:'six',emoji:'🔥',label:'6 mois de suite',desc:'6 mois consécutifs score ≥ 50',ok:streak>=6},
     {id:'parfait',emoji:'💯',label:'Score parfait',desc:'100/100 sur un mois',ok:maxScore>=100},
-    {id:'mi_invest',emoji:'📈',label:'Mi-chemin invest.',desc:"50% de l'objectif investissement",ok:progInvest>=50},
-    {id:'mi_ep',emoji:'🏦',label:'Mi-chemin épargne',desc:"50% de l'objectif épargne",ok:progEpargne>=50},
-    {id:'obj_inv',emoji:'🏆',label:'Objectif invest. !',desc:'Objectif investissement atteint',ok:progInvest>=100},
-    {id:'obj_ep',emoji:'💎',label:'Objectif épargne !',desc:'Objectif épargne atteint',ok:progEpargne>=100},
+    {id:'proj1',emoji:'🎯',label:'Premier projet réussi',desc:'1 projet accompli',ok:done.length>=1},
+    {id:'proj3',emoji:'🏅',label:'3 projets réussis',desc:'3 projets accomplis',ok:done.length>=3},
+    {id:'proj5',emoji:'🏆',label:'5 projets réussis',desc:'5 projets accomplis',ok:done.length>=5},
+    {id:'proj_mix',emoji:'💎',label:'Épargne & invest.',desc:'Un projet réussi dans chaque catégorie',ok:done.some(p=>p.type==='epargne')&&done.some(p=>p.type==='invest')},
   ];
-  return {badges,streak,progInvest,progEpargne,placement,epargne,objInvest,objEpargne};
+  return {badges,streak,done};
 }
 
 function Card({children,style,className}){
@@ -210,7 +231,7 @@ function SliderBar({p,maxP,onMove}){
   function calc(clientX){const rect=barRef.current.getBoundingClientRect();onMove(Math.round(Math.max(0,Math.min(1,(clientX-rect.left)/rect.width))*maxP));}
   function onMouseDown(e){e.preventDefault();calc(e.clientX);const mv=e=>calc(e.clientX);const up=()=>{window.removeEventListener('mousemove',mv);window.removeEventListener('mouseup',up);};window.addEventListener('mousemove',mv);window.addEventListener('mouseup',up);}
   function onTouchStart(e){e.preventDefault();calc(e.touches[0].clientX);const mv=e=>calc(e.touches[0].clientX);const end=()=>{window.removeEventListener('touchmove',mv);window.removeEventListener('touchend',end);};window.addEventListener('touchmove',mv,{passive:false});window.addEventListener('touchend',end);}
-  return(<div ref={barRef} onMouseDown={onMouseDown} onTouchStart={onTouchStart} style={{position:'relative',height:22,display:'flex',alignItems:'center',cursor:'pointer',userSelect:'none',margin:'2px 0'}}>
+  return(<div ref={barRef} data-noswipe="1" onMouseDown={onMouseDown} onTouchStart={onTouchStart} style={{position:'relative',height:22,display:'flex',alignItems:'center',cursor:'pointer',userSelect:'none',margin:'2px 0'}}>
     <div style={{position:'absolute',left:0,right:0,height:6,background:'#E5E7EB',borderRadius:6}}>
       {maxP<100&&<div style={{position:'absolute',left:`${maxP}%`,top:0,bottom:0,right:0,background:'#D1D5DB',borderRadius:'0 6px 6px 0'}}/>}
       <div style={{position:'absolute',left:0,top:0,bottom:0,width:`${Math.min(100,p)}%`,background:'#2563EB',borderRadius:6}}/>
@@ -383,7 +404,7 @@ function GraphPatrimoine({data}){
     </div>
     {active.length===0
       ?<div style={{textAlign:'center',padding:'32px 0',color:'#94A3B8',fontSize:13}}>Coche une case pour afficher une courbe</div>
-      :<svg viewBox={`0 0 ${W} ${H+16}`} style={{width:'100%',height:170,overflow:'visible'}} onMouseLeave={()=>setHover(null)}>
+      :<svg data-noswipe="1" viewBox={`0 0 ${W} ${H+16}`} style={{width:'100%',height:170,overflow:'visible'}} onMouseLeave={()=>setHover(null)}>
         {ticks.map((t,i)=><g key={i}>
           <line x1={PL} x2={W-PR} y1={y(t)} y2={y(t)} stroke="#E2E8F0" strokeWidth="1" strokeDasharray="3 3"/>
           <text x={PL-6} y={y(t)+3} textAnchor="end" fontSize="9" fill="#9CA3AF">{fmtK(t)}</text>
@@ -794,21 +815,24 @@ function ComptesEditor({comptes,onChange}){
 function InvestissementsEditor({investissements,onChange}){
   const [showAdd,setShowAdd]=useState(false);
   const [newNom,setNewNom]=useState('');
-  const [newInvesti,setNewInvesti]=useState(0);
+  const [newMois,setNewMois]=useState(0);
   const [newValeur,setNewValeur]=useState(0);
   const totalInvesti=investissements.reduce((s,i)=>s+(i.investi||0),0);
-  const totalValeur=investissements.reduce((s,i)=>s+(i.valeur!=null?i.valeur:i.investi||0),0);
+  const totalMois=investissements.reduce((s,i)=>s+(i.investi_mois||0),0);
+  const totalValeur=investissements.reduce((s,i)=>s+plValeurOf(i),0);
   const pv=totalValeur-totalInvesti;
+  const canAdd=newNom.trim()&&(newMois||newValeur);
 
   function add(){
-    if(!newNom.trim()||!newInvesti) return;
-    const val=newValeur?newValeur:newInvesti;
-    onChange([...investissements,{nom:newNom.trim(),investi:newInvesti,valeur:val}]);
-    setNewNom('');setNewInvesti(0);setNewValeur(0);setShowAdd(false);
+    if(!canAdd) return;
+    const val=newValeur?newValeur:newMois;
+    onChange([...investissements,{nom:newNom.trim(),base:0,investi_mois:newMois,investi:newMois,valeur:val,vb:0,vt:!!newValeur}]);
+    setNewNom('');setNewMois(0);setNewValeur(0);setShowAdd(false);
   }
   function remove(i){onChange(investissements.filter((_,idx)=>idx!==i));}
-  function updateInvesti(i,v){const u=[...investissements];u[i]={...u[i],investi:v};onChange(u);}
-  function updateValeur(i,v){const u=[...investissements];u[i]={...u[i],valeur:v};onChange(u);}
+  // Investi ce mois : le total investi se recalcule tout seul ; la valeur actuelle suit tant qu'elle n'a pas été saisie à la main
+  function updateMois(i,v){const u=[...investissements];const e=u[i];const ne={...e,investi_mois:v,investi:(e.base||0)+v};if(!e.vt)ne.valeur=(e.vb||0)+v;u[i]=ne;onChange(u);}
+  function updateValeur(i,v){const u=[...investissements];u[i]={...u[i],valeur:v,vt:true};onChange(u);}
 
   return(<div>
     {investissements.map((inv,i)=>(
@@ -817,22 +841,24 @@ function InvestissementsEditor({investissements,onChange}){
           <span style={{fontSize:13,fontWeight:700,color:'#1E293B'}}>{inv.nom}</span>
           <button onClick={()=>remove(i)} style={{background:'none',border:'none',color:'#D1D5DB',cursor:'pointer',fontSize:18,lineHeight:1}}>×</button>
         </div>
-        <div style={{display:'flex',gap:8}}>
+        <div style={{display:'flex',gap:8,alignItems:'flex-start'}}>
           <div style={{flex:1,minWidth:0}}>
-            <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi (hors +/-)</label>
-            <AmountInput value={inv.investi||0} onCommit={v=>updateInvesti(i,v)} accent="#2563EB" pad="7px 28px 7px 8px"/>
+            <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi ce mois</label>
+            <AmountInput value={inv.investi_mois||0} onCommit={v=>updateMois(i,v)} accent="#2563EB" pad="7px 28px 7px 8px"/>
+            <p style={{fontSize:11,color:'#64748B',marginTop:6}}>Total investi {inv.nom} : <strong style={{color:'#1E293B'}}>{fmt(inv.investi||0)}</strong></p>
           </div>
           <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Valeur actuelle</label>
-            <AmountInput value={inv.valeur!=null?inv.valeur:(inv.investi||0)} onCommit={v=>updateValeur(i,v)} accent="#D4A017" pad="7px 28px 7px 8px"/>
+            <AmountInput value={plValeurOf(inv)} onCommit={v=>updateValeur(i,v)} accent="#D4A017" pad="7px 28px 7px 8px"/>
           </div>
         </div>
       </div>
     ))}
     {investissements.length>0&&<div style={{display:'flex',justifyContent:'space-between',padding:'10px 12px',background:'#FEF3C7',borderRadius:10,marginBottom:10,border:'1px solid #FDE68A'}}>
       <div>
-        <p style={{fontSize:11,fontWeight:600,color:'#92400E',marginBottom:2}}>Total investi (hors +/-)</p>
-        <p style={{fontSize:13,fontWeight:800,color:'#D4A017'}}>{fmt(totalInvesti)}</p>
+        <p style={{fontSize:11,fontWeight:600,color:'#92400E',marginBottom:2}}>Investi ce mois</p>
+        <p style={{fontSize:13,fontWeight:800,color:'#D4A017'}}>{fmt(totalMois)}</p>
+        <p style={{fontSize:10,color:'#92400E',marginTop:3}}>Total investi : {fmt(totalInvesti)}</p>
       </div>
       <div style={{textAlign:'right'}}>
         <p style={{fontSize:11,fontWeight:600,color:'#92400E',marginBottom:2}}>Valeur actuelle</p>
@@ -846,8 +872,8 @@ function InvestissementsEditor({investissements,onChange}){
           onFocus={e=>e.target.style.borderColor='#2563EB'} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
         <div style={{display:'flex',gap:8,marginBottom:8}}>
           <div style={{flex:1,minWidth:0}}>
-            <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi (hors +/-)</label>
-            <AmountInput value={newInvesti} onCommit={setNewInvesti} accent="#2563EB" pad="8px 28px 8px 8px" emptyWhenZero/>
+            <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Investi ce mois</label>
+            <AmountInput value={newMois} onCommit={setNewMois} accent="#2563EB" pad="8px 28px 8px 8px" emptyWhenZero/>
           </div>
           <div style={{flex:1,minWidth:0}}>
             <label style={{fontSize:10,fontWeight:700,color:'#94A3B8',display:'block',marginBottom:3,textTransform:'uppercase'}}>Valeur actuelle</label>
@@ -855,10 +881,10 @@ function InvestissementsEditor({investissements,onChange}){
           </div>
         </div>
         <div style={{display:'flex',gap:8}}>
-          <button onClick={add} disabled={!newNom.trim()||!newInvesti}
+          <button onClick={add} disabled={!canAdd}
             style={{flex:1,padding:'8px',borderRadius:8,border:'none',fontWeight:700,fontSize:12,cursor:'pointer',
-              background:(!newNom.trim()||!newInvesti)?'#E5E7EB':'#0B1437',color:(!newNom.trim()||!newInvesti)?'#94A3B8':'white'}}>✓ Ajouter</button>
-          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewInvesti(0);setNewValeur(0);}}
+              background:!canAdd?'#E5E7EB':'#0B1437',color:!canAdd?'#94A3B8':'white'}}>✓ Ajouter</button>
+          <button onClick={()=>{setShowAdd(false);setNewNom('');setNewMois(0);setNewValeur(0);}}
             style={{flex:1,padding:'8px',borderRadius:8,border:'1px solid #E5E7EB',fontWeight:600,fontSize:12,cursor:'pointer',background:'transparent',color:'#64748B'}}>Annuler</button>
         </div>
       </div>
@@ -870,7 +896,7 @@ function InvestissementsEditor({investissements,onChange}){
   </div>);
 }
 
-const CATS_CHARGES=['Loyer','Énergie','Eau','Internet','Téléphone','Assurance','Crédit','Transport','Alimentation','Santé','Abonnements','Autre'];
+
 function ChargesEditor({charges,onChange,revenu}){
   const [showAdd,setShowAdd]=useState(false);
   const [newCat,setNewCat]=useState('Loyer');const [newCatCustom,setNewCatCustom]=useState('');
@@ -949,13 +975,14 @@ function BilanDetail({bilan,params,projets,prevBilan,onClose,onUpdate,onDelete})
   const [comptes,setComptes]=useState(initComptes);
   const initEpargnes=bilan.epargne_detail?JSON.parse(bilan.epargne_detail):[{nom:'Épargne',montant:bilan.epargne}];
   const [epargnes,setEpargnes]=useState(initEpargnes);
-  const initInvests=bilan.investissements_detail?JSON.parse(bilan.investissements_detail):[{nom:'Investissements',investi:bilan.placement,valeur:bilan.placement_valeur!=null?bilan.placement_valeur:bilan.placement}];
+  const initInvests=normInvests(bilan.investissements_detail?JSON.parse(bilan.investissements_detail):[{nom:'Investissements',investi:bilan.placement,valeur:bilan.placement_valeur!=null?bilan.placement_valeur:bilan.placement}],prevBilan);
   const [investissements,setInvestissements]=useState(initInvests);
   const [saving,setSaving]=useState(false);const [deleting,setDeleting]=useState(false);
   const totalCC=comptes.reduce((s,c)=>s+(c.montant||0),0);
   const totalEp=epargnes.reduce((s,e)=>s+(e.montant||0),0);
   const totalPl=investissements.reduce((s,i)=>s+(i.investi||0),0);
-  const totalPlValeur=investissements.reduce((s,i)=>s+(i.valeur!=null?i.valeur:i.investi||0),0);
+  const totalPlMois=investissements.reduce((s,i)=>s+(i.investi_mois||0),0);
+  const totalPlValeur=investissements.reduce((s,i)=>s+plValeurOf(i),0);
   const cur={compte_courant:totalCC,epargne:totalEp,placement:totalPl,placement_valeur:totalPlValeur,mois:bilan.mois};
   const {score,details,patrimoine}=calcScore(cur,params,prevBilan);
   async function save(){setSaving(true);await supabase.from('bilans').update({compte_courant:totalCC,comptes_detail:JSON.stringify(comptes),epargne:totalEp,epargne_detail:JSON.stringify(epargnes),placement:totalPl,placement_valeur:totalPlValeur,investissements_detail:JSON.stringify(investissements)}).eq('id',bilan.id);setSaving(false);onUpdate();}
@@ -1075,14 +1102,29 @@ function ObjectifCard({emoji,label,color,pct,montantActuel,montantObj,annees,moi
   </Card>);
 }
 
-function BadgesSection({bilans,params}){
-  const {badges,streak,progInvest,progEpargne,placement,epargne,objInvest,objEpargne}=calcBadges(bilans,params);
-  const sorted=[...bilans].sort((a,b)=>a.mois.localeCompare(b.mois));
-  const avgInvest=sorted.length>=2?sorted.slice(1).reduce((s,b,i)=>s+(b.placement-(sorted[i]?.placement||0)),0)/(sorted.length-1):0;
-  const avgEp=sorted.length>=2?sorted.slice(1).reduce((s,b,i)=>s+(b.epargne-(sorted[i]?.epargne||0)),0)/(sorted.length-1):0;
+function BadgesSection({bilans,params,projets}){
+  const {badges,streak,done}=calcBadges(bilans,params,projets);
+  const total=(projets||[]).length;
+  const pct=total>0?Math.round(done.length/total*100):0;
+  const libere=done.reduce((t,p)=>t+(p.effort_mensuel||0),0);
   return(<div>
-    {objEpargne>0&&<ObjectifCard emoji="🏦" label="Objectif épargne" color="#10B981" pct={progEpargne} montantActuel={epargne} montantObj={objEpargne} annees={params?.objectif_epargne_annees||15} avgMensuel={avgEp} moisRestants={avgEp>0?Math.ceil(Math.max(0,objEpargne-epargne)/avgEp):null}/>}
-    {objInvest>0&&<ObjectifCard emoji="📈" label="Objectif investissement" color="#D4A017" pct={progInvest} montantActuel={placement} montantObj={objInvest} annees={params?.objectif_annees||15} avgMensuel={avgInvest} moisRestants={avgInvest>0?Math.ceil(Math.max(0,objInvest-placement)/avgInvest):null}/>}
+    <Card style={{marginBottom:14}}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:12}}>
+        <h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',textTransform:'uppercase',letterSpacing:'0.5px'}}>🎯 Projets réussis</h3>
+        <span style={{fontSize:12,fontWeight:700,color:'#10B981'}}>{done.length}/{total}</span>
+      </div>
+      {total===0
+        ?<p style={{fontSize:13,color:'#94A3B8',lineHeight:1.5}}>Crée ton premier projet dans l'onglet Projets : chaque projet accompli débloque des badges.</p>
+        :<>
+          <div style={{background:'#F1F5F9',borderRadius:99,height:8,overflow:'hidden',marginBottom:10}}><div style={{width:`${pct}%`,height:'100%',background:'#10B981',borderRadius:99,transition:'width 0.4s'}}/></div>
+          {done.length===0
+            ?<p style={{fontSize:13,color:'#64748B'}}>Aucun projet accompli pour l'instant : courage, tu y es presque ! 💪</p>
+            :<>
+              {done.map(p=><div key={p.id} style={{display:'flex',alignItems:'center',gap:10,padding:'8px 0',borderBottom:'1px solid #F1F5F9'}}><span style={{fontSize:20}}>{p.emoji||'🎯'}</span><span style={{flex:1,fontSize:13,fontWeight:600,color:'#1E293B'}}>{p.nom}</span><span style={{fontSize:11,color:'#10B981',fontWeight:700}}>✓ Accompli</span></div>)}
+              {libere>0&&<p style={{fontSize:12,color:'#64748B',marginTop:10}}>{fmt(libere)}/mois libérés dans ton budget grâce à tes projets accomplis.</p>}
+            </>}
+        </>}
+    </Card>
     {streak>0&&<div style={{background:'linear-gradient(135deg,#FEF3C7,#FDE68A)',borderRadius:12,padding:'12px 16px',marginBottom:14,display:'flex',alignItems:'center',gap:12}}><span style={{fontSize:28}}>🔥</span><div><p style={{fontSize:14,fontWeight:700,color:'#92400E'}}>{streak} mois consécutifs</p><p style={{fontSize:12,color:'#B45309'}}>Continue comme ça !</p></div></div>}
     <Card><h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.5px'}}>🏅 Mes badges</h3>
       <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10}}>
@@ -1180,10 +1222,10 @@ function TutorialOverlay({onDone}){
   const [step,setStep]=React.useState(0);
   const slides=[
     {emoji:"👋",title:"Bienvenue sur Orizcore !",text:"L'app qui t'aide à prendre le contrôle de tes finances et à construire une vraie discipline financière, mois après mois."},
-    {emoji:"⚙️",title:"Configure tes paramètres",text:"Dans Paramètres, renseigne tes revenus et tes charges fixes. Orizcore calcule automatiquement ta répartition idéale (épargne, plaisir, investissement)."},
+    {emoji:"⚙️",title:"Configure ton budget",text:"Dans l'onglet Budget de l'accueil, renseigne tes revenus et tes charges fixes. Orizcore calcule automatiquement ta répartition idéale (épargne, plaisir, investissement)."},
     {emoji:"📅",title:"Renseigne un bilan mensuel",text:"Chaque mois, appuie sur + et entre tes soldes réels : épargne, investissements, dépenses plaisir. Rapide, 2 minutes max."},
     {emoji:"🏆",title:"Suis ton score de discipline",text:"Orizcore compare tes objectifs à ta réalité et génère ton score de discipline financière. Plus tu es régulier, plus ton score monte !"},
-    {emoji:"🚀",title:"Tu es prêt !",text:"Commence par configurer tes revenus dans Paramètres, puis renseigne ton premier bilan du mois. Bonne discipline ! 💪"},
+    {emoji:"🚀",title:"Tu es prêt !",text:"Commence par configurer tes revenus dans l'onglet Budget, puis renseigne ton premier bilan du mois. Bonne discipline ! 💪"},
   ];
   const s=slides[step];
   const isLast=step===slides.length-1;
@@ -1356,7 +1398,7 @@ function FeedbackBlock({userId}){
   );
 }
 
-function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
+function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack,embedded,forcedTab,onDirtyChange,saveRef,onCancelSave}){
   const toP=(m,r)=>r>0?String(Math.round((m||0)/r*100)):'';
   const [prenom,setPrenom]=useState(params?.prenom||'');
   const [nomUser,setNomUser]=useState(params?.nom||'');
@@ -1371,10 +1413,16 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
   const [objEpM,setObjEpM]=useState(String(params?.objectif_epargne_montant||''));
   const [objEpA,setObjEpA]=useState(String(params?.objectif_epargne_annees||'15'));
   const [saving,setSaving]=useState(false);
-  const [tab,setTab]=useState('budget');
+  const [tabState,setTab]=useState('infos');const tab=forcedTab||tabState;
   const [showModal,setShowModal]=useState(false);
   const [showProjetForm,setShowProjetForm]=useState(false);
   const [doneModal,setDoneModal]=useState(null);
+  // Détection des modifications non enregistrées (budget / allocation)
+  const snap=JSON.stringify([prenom,nomUser,marketing,revenus,charges,mPlaisir,mEpargne,mInvest]);
+  const [baseline,setBaseline]=useState(snap);
+  const dirtyParams=snap!==baseline;
+  useEffect(()=>{if(onDirtyChange)onDirtyChange({params:dirtyParams,projet:showProjetForm});},[dirtyParams,showProjetForm]);
+  function cancelModal(){setShowModal(false);if(onCancelSave)onCancelSave();}
 
   const rev=revenus.reduce((s,r)=>s+r.montant,0);
   const totalC=charges.reduce((s,c)=>s+c.montant,0);
@@ -1438,10 +1486,18 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
 
     await supabase.from('params').update(data).eq('user_id',user.id);
     const{data:fresh}=await supabase.from('params').select().eq('user_id',user.id).single();
-    setSaving(false);onSave(fresh);
+    setSaving(false);setBaseline(snap);onSave(fresh);
   }
+  // Même logique que le bouton Enregistrer ; renvoie false si l'enregistrement est impossible
+  function requestSave(){
+    if(saving||reste<-0.5||rev===0) return false;
+    const objChanged=mEpargne!==(params?.objectif_epargne||0)||mInvest!==(params?.objectif_investissement||0);
+    if(!objChanged) save(false); else setShowModal(true);
+    return true;
+  }
+  if(saveRef) saveRef.current=requestSave;
 
-  return(<div style={{minHeight:'100vh',background:'#F0F3FA',paddingBottom:40}}>
+  return(<div style={embedded?{}:{minHeight:'100vh',background:'#F0F3FA',paddingBottom:40}}>
     {/* Modal projet accompli */}
     {doneModal&&<div style={{position:'fixed',inset:0,background:'rgba(11,20,55,0.75)',display:'flex',alignItems:'center',justifyContent:'center',padding:20,zIndex:500}}>
       <div className="pop" style={{background:'#fff',borderRadius:20,padding:'28px 22px',textAlign:'center',maxWidth:300,width:'100%'}}>
@@ -1458,17 +1514,17 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
       </div>
     </div>}
     {/* Modal impact historique */}
-    {showModal&&<div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:300,display:'flex',alignItems:'flex-end',justifyContent:'center'}} onClick={e=>{if(e.target===e.currentTarget)setShowModal(false);}}>
+    {showModal&&<div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:300,display:'flex',alignItems:'flex-end',justifyContent:'center'}} onClick={e=>{if(e.target===e.currentTarget)cancelModal();}}>
       <div className="pop" style={{background:'#FFFFFF',borderRadius:'20px 20px 0 0',width:'100%',maxWidth:680,padding:'24px 20px 36px'}}>
         <h3 style={{fontSize:17,fontWeight:700,color:'#0F172A',marginBottom:8}}>Impact sur l'historique</h3>
         <p style={{fontSize:13,color:'#64748B',lineHeight:1.6,marginBottom:20}}>Veux-tu que ces changements s'appliquent à <strong>tous tes bilans passés</strong> (les scores seront recalculés) ou uniquement aux <strong>prochains mois</strong> (les bilans déjà enregistrés gardent leurs anciens objectifs) ?</p>
         <Btn onClick={()=>{save(true);setShowModal(false);}} style={{width:'100%',marginBottom:10}} variant="primary" disabled={saving}>{saving?'...':'📊 Mettre à jour tous mes bilans'}</Btn>
         <Btn onClick={()=>{save(false);setShowModal(false);}} style={{width:'100%'}} variant="outline" disabled={saving}>{saving?'...':'➡️ Appliquer aux prochains mois seulement'}</Btn>
-        <button onClick={()=>setShowModal(false)} style={{display:'block',margin:'14px auto 0',background:'none',border:'none',color:'#94A3B8',fontSize:13,cursor:'pointer'}}>Annuler</button>
+        <button onClick={cancelModal} style={{display:'block',margin:'14px auto 0',background:'none',border:'none',color:'#94A3B8',fontSize:13,cursor:'pointer'}}>Annuler</button>
       </div>
     </div>}
 
-    <div style={{background:'#0B1437',padding:'20px 20px 0',position:'sticky',top:0,zIndex:10}}>
+    {!embedded&&(    <div style={{background:'#0B1437',padding:'20px 20px 4px',position:'sticky',top:0,zIndex:10}}>
       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16}}>
         <div style={{display:'flex',alignItems:'center',gap:12}}>
           <button onClick={onBack} style={{background:'rgba(255,255,255,0.15)',border:'none',color:'white',borderRadius:10,padding:'6px 10px',cursor:'pointer',fontSize:16}}>←</button>
@@ -1476,11 +1532,8 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
         </div>
         <img src={LOGO_ICON_SRC} alt='' style={{height:32,borderRadius:'50%',opacity:0.95}}/>
       </div>
-      <div style={{display:'flex',gap:8,paddingBottom:12}}>
-        {[['budget','💰 Budget'],['objectif','🎯 Objectifs'],['infos','👤 Mes infos']].map(([k,l])=><button key={k} onClick={()=>setTab(k)} style={{padding:'7px 16px',borderRadius:20,border:'none',cursor:'pointer',fontSize:13,fontWeight:600,background:tab===k?'white':'rgba(255,255,255,0.15)',color:tab===k?'#0B1437':'white',transition:'all 0.2s'}}>{l}</button>)}
-      </div>
-    </div>
-    <div style={{padding:'20px 16px'}}>
+    </div>)}
+    <div style={{padding:embedded?'0':'20px 16px'}}>
       {tab==='infos'&&<div className="fade-in">
         <Card style={{marginBottom:14}}>
           <h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:16,textTransform:'uppercase',letterSpacing:'0.5px'}}>👤 Mes informations</h3>
@@ -1561,12 +1614,6 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
         })()}
       </>}
       {tab==='objectif'&&<>
-        <Card style={{marginBottom:14}}>
-          <ObjectifForm emoji="🏦" label="Objectif épargne" montant={objEpM} setMontant={setObjEpM} annees={objEpA} setAnnees={setObjEpA} note="Montant d'épargne de précaution à atteindre"/>
-          <div style={{height:1,background:'#F3F4F6',margin:'4px 0 20px'}}/>
-          <ObjectifForm emoji="📈" label="Objectif investissement" montant={objInvM} setMontant={setObjInvM} annees={objInvA} setAnnees={setObjInvA} note="Montant total à investir sur la durée choisie"/>
-        </Card>
-
         {/* ─── Projets personnalisés ─── */}
         {(()=>{
           const effortEp=projets.filter(p=>p.type==='epargne').reduce((s,p)=>s+p.effort_mensuel,0);
@@ -1614,14 +1661,14 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
       </>}
       <div style={{height:16}}/>
       {reste<0&&tab==='budget'&&<div style={{background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:12,padding:'12px 16px',marginBottom:14}}><p style={{color:'#B91C1C',fontSize:13}}>⚠️ Total dépasse 100%. Réduis un poste.</p></div>}
-      <Btn onClick={()=>{
+      {tab!=='objectif'&&<Btn onClick={()=>{
         const objChanged=mEpargne!==(params?.objectif_epargne||0)||mInvest!==(params?.objectif_investissement||0);
         // Depuis l'onglet "Mes infos", pas besoin de la modal historique — sauvegarde directe
         if(tab==='infos'||!objChanged) save(false); else setShowModal(true);
-      }} disabled={saving||(tab==='budget'&&reste<-0.5)||(tab!=='infos'&&rev===0)} style={{width:'100%'}} variant="gold">{saving?'...':'✅ Enregistrer'}</Btn>
+      }} disabled={saving||(tab==='budget'&&reste<-0.5)||(tab!=='infos'&&rev===0)} style={{width:'100%'}} variant="gold">{saving?'...':'✅ Enregistrer'}</Btn>}
 
       {/* ─── Soutien & Feedback ─── */}
-      <div style={{marginTop:24,display:'flex',flexDirection:'column',gap:10}}>
+      {!embedded&&<div style={{marginTop:24,display:'flex',flexDirection:'column',gap:10}}>
 
         {/* Tipeee */}
         <a href="https://fr.tipeee.com/orizcore1/" target="_blank" rel="noopener noreferrer"
@@ -1638,7 +1685,7 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack}){
         {/* Feedback */}
         <FeedbackBlock userId={user?.id}/>
 
-      </div>
+      </div>}
     </div>
   </div>);
 }
@@ -1835,6 +1882,48 @@ function AuthScreen({onConnect}){
   </Card>);
 }
 
+// Répartition du montant épargné / investi ce mois entre les projets (ce montant est DÉJÀ compté dans l'épargne, le patrimoine et le score : on ne fait que l'affecter aux projets)
+function RepartProjets({projets,type,montant,repart,setRepart,titre}){
+  const [open,setOpen]=useState(false);
+  const list=projets.filter(p=>p.type===type);
+  if(!list.length||!(montant>0)) return null;
+  const total=Object.values(repart).reduce((t,v)=>t+(Number(v)||0),0);
+  const reste=montant-total;
+  function setVal(id,raw){
+    const autres=Object.entries(repart).filter(([k])=>k!==String(id)).reduce((t,[,v])=>t+(Number(v)||0),0);
+    const v=Math.min(Math.max(0,Number(raw)||0),Math.max(0,montant-autres));
+    setRepart({...repart,[id]:raw===''?'':String(v)});
+  }
+  return(<div style={{marginTop:-6,marginBottom:12}}>
+    <button onClick={()=>setOpen(!open)} style={{fontSize:11,fontWeight:600,color:'#64748B',background:'none',border:'none',cursor:'pointer',padding:'2px 0',display:'flex',alignItems:'center',gap:4}}>
+      <span style={{fontSize:12,display:'inline-block',transform:open?'rotate(90deg)':'rotate(0deg)',transition:'transform 0.2s'}}>›</span>
+      {open?'Masquer les détails':'Répartir entre mes projets'}
+    </button>
+    {open&&<div className="fade-in" style={{marginTop:8,padding:'14px',background:'#F8FAFC',borderRadius:12,border:'1px solid #E5E7EB'}}>
+      <p style={{fontSize:11,color:'#94A3B8',marginBottom:4}}>{titre} : <strong style={{color:'#0F172A'}}>{fmt(montant)}</strong></p>
+      <p style={{fontSize:11,color:'#94A3B8',marginBottom:10,lineHeight:1.4}}>Ce montant est déjà compté dans ton bilan et ton score. Ici tu choisis seulement à quel projet il sert.</p>
+      {list.map(p=>(
+        <div key={p.id} style={{marginBottom:10}}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}>
+            <label style={{fontSize:12,fontWeight:700,color:'#374151',display:'flex',alignItems:'center',gap:5}}><span>{p.emoji}</span>{p.nom}</label>
+            <span style={{fontSize:10,color:'#94A3B8'}}>objectif: {fmt(p.effort_mensuel)}/mois</span>
+          </div>
+          <div style={{position:'relative'}}>
+            <input type="number" min="0" value={repart[p.id]||''} onChange={e=>setVal(p.id,e.target.value)} placeholder={String(p.effort_mensuel)}
+              style={{width:'100%',padding:'9px 40px 9px 12px',border:'1.5px solid #E5E7EB',borderRadius:10,fontSize:13,background:'#fff',fontFamily:'inherit'}}
+              onFocus={e=>e.target.style.borderColor=p.color} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
+            <span style={{position:'absolute',right:12,top:'50%',transform:'translateY(-50%)',color:'#94A3B8',fontSize:12}}>€</span>
+          </div>
+        </div>
+      ))}
+      <div style={{display:'flex',justifyContent:'space-between',paddingTop:8,borderTop:'1px solid #E5E7EB',marginTop:4}}>
+        <span style={{fontSize:12,color:'#64748B',fontWeight:600}}>Total réparti</span>
+        <span style={{fontSize:12,fontWeight:700,padding:'2px 8px',borderRadius:20,background:reste<=0?'#D1FAE5':'#FEF3C7',color:reste<=0?'#065F46':'#92400E'}}>{fmt(total)} {reste<=0?'✓':`(${fmt(reste)} non affecté)`}</span>
+      </div>
+    </div>}
+  </div>);
+}
+
 function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
   const now=new Date();
   const [mois,setMois]=useState(`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`);
@@ -1857,8 +1946,8 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
     (n,d)=>({nom:n,montant:d?(d.montant||0):0}),
     n=>({nom:n,montant:lastB.epargne||0}),'Livret A','Épargne');
   const initInvests=buildList(lastB?.investissements_detail,params?.investissements_config,
-    (n,d)=>({nom:n,investi:d?(d.investi||0):0,valeur:d?(d.valeur!=null?d.valeur:(d.investi||0)):0}),
-    n=>({nom:n,investi:lastB.placement||0,valeur:lastB.placement_valeur!=null?lastB.placement_valeur:(lastB.placement||0)}),'PEA','Investissements');
+    (n,d)=>{const inv=d?(d.investi||0):0;const val=d?plValeurOf(d):0;return{nom:n,base:inv,investi_mois:0,investi:inv,valeur:val,vb:val,vt:false};},
+    n=>{const inv=lastB.placement||0;const val=lastB.placement_valeur!=null?lastB.placement_valeur:inv;return{nom:n,base:inv,investi_mois:0,investi:inv,valeur:val,vb:val,vt:false};},'PEA','Investissements');
   const [comptes,setComptes]=useState(initComptes);
   const [epargnes,setEpargnes]=useState(initEpargnes);
   const [investissements,setInvestissements]=useState(initInvests);
@@ -1872,10 +1961,11 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
   const totalCC=comptes.reduce((s,c)=>s+(c.montant||0),0);
   const totalEp=epargnes.reduce((s,e)=>s+(e.montant||0),0);
   const totalPl=investissements.reduce((s,i)=>s+(i.investi||0),0);
-  const totalPlValeur=investissements.reduce((s,i)=>s+(i.valeur!=null?i.valeur:i.investi||0),0);
+  const totalPlMois=investissements.reduce((s,i)=>s+(i.investi_mois||0),0);
+  const totalPlValeur=investissements.reduce((s,i)=>s+plValeurOf(i),0);
   const cur={compte_courant:totalCC,epargne:totalEp,placement:totalPl,placement_valeur:totalPlValeur,mois};
   const{score,details,patrimoine,deltaEp,deltaPl}=calcScore(cur,params,prev);
-  const hasValues=totalCC>0||totalEp>0||totalPl>0;
+  const hasValues=totalCC>0||totalEp>0||totalPl>0||totalPlValeur>0;
   async function save(){
     setSaving(true);
     await supabase.from('bilans').insert({user_id:user.id,mois,compte_courant:totalCC,comptes_detail:JSON.stringify(comptes),epargne:totalEp,epargne_detail:JSON.stringify(epargnes),placement:totalPl,placement_valeur:totalPlValeur,investissements_detail:JSON.stringify(investissements),objectif_epargne:params?.objectif_epargne||0,objectif_investissement:params?.objectif_investissement||0});
@@ -1886,7 +1976,8 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
       investissements_config:JSON.stringify(investissements.map(i=>i.nom))
     }).eq('user_id',user.id);
     // Mettre à jour actuel de chaque projet selon la répartition saisie
-    const updates=[...Object.entries(repartEp),...Object.entries(repartPl)];
+    const capRep=(r,max)=>{let left=Math.max(0,max);return Object.entries(r).map(([id,v])=>{const a=Math.min(Math.max(0,Number(v)||0),left);left-=a;return [id,a];});};
+    const updates=[...capRep(repartEp,deltaEp),...capRep(repartPl,totalPlMois)];
     for(const [id,val] of updates){
       const amt=Number(val)||0;if(!amt)continue;
       const proj=projets.find(p=>String(p.id)===String(id));
@@ -1925,82 +2016,12 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
           <label style={{fontSize:11,fontWeight:700,color:'#6B7280',display:'block',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.7px'}}>🏦 Comptes épargne</label>
           <ComptesEditor comptes={epargnes} onChange={v=>{setEpargnes(v);setRepartEp({});}}/>
         </div>
-        {projets.filter(p=>p.type==='epargne').length>0&&totalEp>0&&(
-          <div style={{marginTop:-8,marginBottom:12}}>
-            <button onClick={()=>setShowEpDetails(!showEpDetails)}
-              style={{fontSize:11,fontWeight:600,color:'#64748B',background:'none',border:'none',cursor:'pointer',padding:'2px 0',display:'flex',alignItems:'center',gap:4}}>
-              <span style={{fontSize:12,display:'inline-block',transform:showEpDetails?'rotate(90deg)':'rotate(0deg)',transition:'transform 0.2s'}}>›</span>
-              {showEpDetails?'Masquer les détails':'Répartir entre mes projets'}
-            </button>
-            {showEpDetails&&(
-              <div className="fade-in" style={{marginTop:8,padding:'14px',background:'#F8FAFC',borderRadius:12,border:'1px solid #E5E7EB'}}>
-                <p style={{fontSize:11,color:'#94A3B8',marginBottom:10}}>Épargne à répartir : <strong style={{color:'#0F172A'}}>{fmt(totalEp)}</strong></p>
-                {projets.filter(p=>p.type==='epargne').map(p=>(
-                  <div key={p.id} style={{marginBottom:10}}>
-                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}>
-                      <label style={{fontSize:12,fontWeight:700,color:'#374151',display:'flex',alignItems:'center',gap:5}}>
-                        <span>{p.emoji}</span>{p.nom}
-                      </label>
-                      <span style={{fontSize:10,color:'#94A3B8'}}>objectif: {fmt(p.effort_mensuel)}/mois</span>
-                    </div>
-                    <div style={{position:'relative'}}>
-                      <input type="number" value={repartEp[p.id]||''} onChange={e=>setRepartEp({...repartEp,[p.id]:e.target.value})}
-                        placeholder={String(p.effort_mensuel)}
-                        style={{width:'100%',padding:'9px 40px 9px 12px',border:'1.5px solid #E5E7EB',borderRadius:10,fontSize:13,background:'#fff',fontFamily:'inherit'}}
-                        onFocus={e=>e.target.style.borderColor=p.color} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-                      <span style={{position:'absolute',right:12,top:'50%',transform:'translateY(-50%)',color:'#94A3B8',fontSize:12}}>€</span>
-                    </div>
-                  </div>
-                ))}
-                {(()=>{const total=Object.values(repartEp).reduce((s,v)=>s+(Number(v)||0),0);const reste=parseAmount(ep)-total;
-                  return <div style={{display:'flex',justifyContent:'space-between',paddingTop:8,borderTop:'1px solid #E5E7EB',marginTop:4}}>
-                    <span style={{fontSize:12,color:'#64748B',fontWeight:600}}>Total réparti</span>
-                    <span style={{fontSize:12,fontWeight:700,padding:'2px 8px',borderRadius:20,
-                      background:Math.abs(reste)<1?'#D1FAE5':reste<0?'#FEE2E2':'#FEF3C7',
-                      color:Math.abs(reste)<1?'#065F46':reste<0?'#B91C1C':'#92400E'}}>
-                      {fmt(total)} {Math.abs(reste)<1?'✓':reste<0?`(${fmt(-reste)} de trop)`:`(${fmt(reste)} restant)`}
-                    </span>
-                  </div>;
-                })()}
-              </div>
-            )}
-          </div>
-        )}
+        <RepartProjets projets={projets} type="epargne" montant={Math.max(0,deltaEp)} repart={repartEp} setRepart={setRepartEp} titre="Épargne du mois à répartir"/>
         <div style={{marginBottom:10}}>
           <label style={{fontSize:11,fontWeight:700,color:'#6B7280',display:'block',marginBottom:6,textTransform:'uppercase',letterSpacing:'0.7px'}}>📈 Investissements</label>
           <InvestissementsEditor investissements={investissements} onChange={v=>{setInvestissements(v);setRepartPl({});}}/>
         </div>
-        {projets.filter(p=>p.type==='invest').length>0&&totalPl>0&&(
-          <div style={{marginTop:-8,marginBottom:4}}>
-            <button onClick={()=>setShowPlDetails(!showPlDetails)}
-              style={{fontSize:11,fontWeight:600,color:'#64748B',background:'none',border:'none',cursor:'pointer',padding:'2px 0',display:'flex',alignItems:'center',gap:4}}>
-              <span style={{fontSize:12,display:'inline-block',transform:showPlDetails?'rotate(90deg)':'rotate(0deg)',transition:'transform 0.2s'}}>›</span>
-              {showPlDetails?'Masquer les détails':'Répartir entre mes projets'}
-            </button>
-            {showPlDetails&&(
-              <div className="fade-in" style={{marginTop:8,padding:'14px',background:'#F8FAFC',borderRadius:12,border:'1px solid #E5E7EB'}}>
-                <p style={{fontSize:11,color:'#94A3B8',marginBottom:10}}>Placements à répartir : <strong style={{color:'#0F172A'}}>{fmt(totalPl)}</strong></p>
-                {projets.filter(p=>p.type==='invest').map(p=>(
-                  <div key={p.id} style={{marginBottom:10}}>
-                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}>
-                      <label style={{fontSize:12,fontWeight:700,color:'#374151',display:'flex',alignItems:'center',gap:5}}>
-                        <span>{p.emoji}</span>{p.nom}
-                      </label>
-                      <span style={{fontSize:10,color:'#94A3B8'}}>objectif: {fmt(p.effort_mensuel)}/mois</span>
-                    </div>
-                    <div style={{position:'relative'}}>
-                      <input type="number" value={repartPl[p.id]||''} onChange={e=>setRepartPl({...repartPl,[p.id]:e.target.value})}
-                        placeholder={String(p.effort_mensuel)}
-                        style={{width:'100%',padding:'9px 40px 9px 12px',border:'1.5px solid #E5E7EB',borderRadius:10,fontSize:13,background:'#fff',fontFamily:'inherit'}}
-                        onFocus={e=>e.target.style.borderColor=p.color} onBlur={e=>e.target.style.borderColor='#E5E7EB'}/>
-                      <span style={{position:'absolute',right:12,top:'50%',transform:'translateY(-50%)',color:'#94A3B8',fontSize:12}}>€</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        <RepartProjets projets={projets} type="invest" montant={Math.max(0,totalPlMois)} repart={repartPl} setRepart={setRepartPl} titre="Investi ce mois à répartir"/>
       </Card>
       {hasValues&&<Card style={{marginBottom:14}} className="fade-in">
         <div style={{display:'flex',alignItems:'center',gap:16,marginBottom:14}}>
@@ -2020,33 +2041,98 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
   </div>);
 }
 
-function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdateBilan}){
+const TAB_LIST=[['score','🏠 Accueil'],['graphiques','📊 Données'],['budget','💰 Budget'],['objectif','🎯 Projets'],['badges','🏅 Badges']];
+function DashboardScreen({bilans,params,projets,user,onAddMonth,onDeconnexion,onUpdateBilan,onUpdateProjets,onSaveParams,homeTick,registerGuard}){
   const [activeTab,setActiveTab]=useState('score');
   const [selectedBilan,setSelectedBilan]=useState(null);
+  useEffect(()=>{if(homeTick>0){setActiveTab('score');setSelectedBilan(null);window.scrollTo({top:0,behavior:'smooth'});}},[homeTick]);
+
+  // ── Garde-fou : prévenir avant de quitter Budget / Projets avec des modifications non enregistrées ──
+  const [dirty,setDirty]=useState({params:false,projet:false});
+  const [paramsKey,setParamsKey]=useState(0);
+  const [pendingAction,setPendingAction]=useState(null);
+  const [guardSaving,setGuardSaving]=useState(false);
+  const [guardErr,setGuardErr]=useState('');
+  const saveRef=useRef(null);
+  const isDirty=(activeTab==='budget'||activeTab==='objectif')&&(dirty.params||dirty.projet);
+  function tryLeave(action){if(isDirty){setGuardErr('');setGuardSaving(false);setPendingAction({run:action});}else action();}
+  function guardSave(){
+    const ok=saveRef.current?saveRef.current():false;
+    if(!ok){setGuardErr("Impossible d'enregistrer pour le moment : vérifie que tes revenus sont renseignés et que ton allocation ne dépasse pas 100 %.");return;}
+    setGuardErr('');setGuardSaving(true);
+  }
+  function guardDiscard(){const a=pendingAction;setPendingAction(null);setGuardSaving(false);setParamsKey(k=>k+1);setDirty({params:false,projet:false});if(a)a.run();}
+  function guardStay(){setPendingAction(null);setGuardSaving(false);setGuardErr('');}
+  function handleParamsSaved(p){
+    onSaveParams(p);setDirty(d=>({...d,params:false}));
+    if(pendingAction){const a=pendingAction;setPendingAction(null);setGuardSaving(false);a.run();}
+  }
+  useEffect(()=>{if(registerGuard)registerGuard(tryLeave);return()=>{if(registerGuard)registerGuard(null);};});
+  useEffect(()=>{
+    if(!isDirty) return;
+    const h=e=>{e.preventDefault();e.returnValue='';};
+    window.addEventListener('beforeunload',h);
+    return()=>window.removeEventListener('beforeunload',h);
+  },[isDirty]);
+
+  // ── Swipe gauche/droite pour passer d'un onglet à l'autre ──
+  const tabsRef=useRef(null);
+  const touchRef=useRef(null);
+  useEffect(()=>{const el=tabsRef.current&&tabsRef.current.querySelector('[data-active="1"]');if(el&&el.scrollIntoView)el.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'});},[activeTab]);
+  function onSwipeStart(e){
+    touchRef.current=null;
+    if(e.touches.length!==1) return;
+    // on ignore les gestes qui démarrent sur un champ, un curseur, un graphique ou une zone qui défile horizontalement
+    if(e.target.closest&&e.target.closest('input,textarea,select,[data-noswipe]')) return;
+    for(let el=e.target;el&&el!==e.currentTarget;el=el.parentElement){
+      if(el.scrollWidth>el.clientWidth+2&&['auto','scroll'].includes(getComputedStyle(el).overflowX)) return;
+    }
+    const t=e.touches[0];touchRef.current={x:t.clientX,y:t.clientY,time:Date.now()};
+  }
+  function onSwipeEnd(e){
+    const st=touchRef.current;touchRef.current=null;
+    if(!st||!e.changedTouches.length) return;
+    const t=e.changedTouches[0];const dx=t.clientX-st.x,dy=t.clientY-st.y;
+    if(Math.abs(dx)<70||Math.abs(dx)<Math.abs(dy)*1.5||Date.now()-st.time>700) return;
+    const order=TAB_LIST.map(x=>x[0]);const i=order.indexOf(activeTab);const ni=dx<0?i+1:i-1;
+    if(ni<0||ni>=order.length) return;
+    tryLeave(()=>{setActiveTab(order[ni]);window.scrollTo({top:0});});
+  }
   const sorted=[...bilans].sort((a,b)=>a.mois.localeCompare(b.mois));
   const last=sorted.at(-1);const prev=sorted.length>=2?sorted.at(-2):null;
   const{score,details,patrimoine,deltaEp,deltaPl}=last?calcScore(last,params,prev):{score:0,details:{},patrimoine:0,deltaEp:0,deltaPl:0};
   const col=scoreColor(score);
   const graphScores=sorted.map((b,i)=>({label:moisLabel(b.mois).split(' ')[0],value:calcScore(b,params,sorted[i-1]||null).score}));
-  const graphPat=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.compte_courant+b.epargne+(b.placement_valeur!=null?b.placement_valeur:b.placement)}));
+  const graphPat=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:bilanParts(b).total}));
   const graphEp=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.epargne}));
   const graphPl=sorted.map(b=>({label:moisLabel(b.mois).split(' ')[0],value:b.placement}));
-  const graphPatAll=sorted.map(b=>{const cc=b.compte_courant||0,ep=b.epargne||0,pl=(b.placement_valeur!=null?b.placement_valeur:b.placement)||0;return{label:moisLabel(b.mois).split(' ')[0],cc,ep,pl,total:cc+ep+pl};});
-  const lastPat=last?{cc:last.compte_courant||0,ep:last.epargne||0,pl:(last.placement_valeur!=null?last.placement_valeur:last.placement)||0}:{cc:0,ep:0,pl:0};
-  const donutPatData=[{label:'Compte courant',value:lastPat.cc,color:'#2563EB'},{label:'Épargne',value:lastPat.ep,color:'#10B981'},{label:'Investissements',value:lastPat.pl,color:'#D4A017'}].filter(d=>d.value>0);
-  const donutEffortData=[{label:'Épargne totale',value:sorted.at(-1)?.epargne||0,color:'#10B981'},{label:'Total investi',value:(sorted.at(-1)?.placement_valeur??sorted.at(-1)?.placement)||0,color:'#D4A017'}].filter(d=>d.value>0);
+  const graphPatAll=sorted.map(b=>{const P=bilanParts(b);return{label:moisLabel(b.mois).split(' ')[0],cc:P.cc,ep:P.ep,pl:P.pl,total:P.total};});
+  const lastPat=last?(()=>{const P=bilanParts(last);return{cc:P.cc,ep:P.ep,pl:P.pl};})():{cc:0,ep:0,pl:0};
+  const donutPatData=[{label:'Comptes courants',value:lastPat.cc,color:'#2563EB'},{label:'Épargne',value:lastPat.ep,color:'#10B981'},{label:'Investissements',value:lastPat.pl,color:'#D4A017'}].filter(d=>d.value>0);
+  const donutEffortData=[{label:'Épargne totale',value:lastPat.ep,color:'#10B981'},{label:'Total investi',value:lastPat.pl,color:'#D4A017'}].filter(d=>d.value>0);
   return(<div style={{minHeight:'100vh',background:'#F0F3FA',paddingBottom:90}}>
+    {pendingAction&&!guardSaving&&<div style={{position:'fixed',inset:0,background:'rgba(11,20,55,0.6)',zIndex:400,display:'flex',alignItems:'center',justifyContent:'center',padding:20}}>
+      <div className="pop" style={{background:'#fff',borderRadius:20,padding:'24px 20px',maxWidth:340,width:'100%',boxShadow:'0 12px 40px rgba(0,0,0,0.3)'}}>
+        <div style={{fontSize:34,textAlign:'center',marginBottom:8}}>⚠️</div>
+        <h3 style={{fontSize:17,fontWeight:800,color:'#0F172A',textAlign:'center',marginBottom:8}}>Modifications non enregistrées</h3>
+        <p style={{fontSize:13,color:'#64748B',lineHeight:1.5,textAlign:'center',marginBottom:guardErr?10:18}}>{dirty.params?"Tu as modifié des informations sans les enregistrer. Si tu quittes cette page maintenant, elles seront perdues.":"Tu as un formulaire de projet en cours. Si tu quittes cette page maintenant, il sera perdu."}</p>
+        {guardErr&&<p style={{fontSize:12,color:'#B91C1C',background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:10,padding:'8px 10px',marginBottom:14,lineHeight:1.4}}>{guardErr}</p>}
+        {dirty.params&&<button onClick={guardSave} style={{width:'100%',padding:'12px',borderRadius:10,border:'none',fontWeight:700,fontSize:14,cursor:'pointer',background:'linear-gradient(135deg,#D4A017,#b8860b)',color:'white',marginBottom:8}}>💾 Enregistrer et continuer</button>}
+        <button onClick={guardDiscard} style={{width:'100%',padding:'12px',borderRadius:10,border:'1.5px solid #FECACA',fontWeight:700,fontSize:14,cursor:'pointer',background:'#fff',color:'#B91C1C',marginBottom:8}}>Continuer sans enregistrer</button>
+        <button onClick={guardStay} style={{width:'100%',padding:'12px',borderRadius:10,border:'1.5px solid #E5E7EB',fontWeight:700,fontSize:14,cursor:'pointer',background:'#F8FAFC',color:'#0B1437'}}>Rester sur la page</button>
+      </div>
+    </div>}
     {selectedBilan&&<BilanDetail bilan={selectedBilan} params={params} projets={projets} prevBilan={sorted[sorted.findIndex(b=>b.id===selectedBilan.id)-1]||null} onClose={()=>setSelectedBilan(null)} onUpdate={()=>{setSelectedBilan(null);onUpdateBilan();}} onDelete={()=>{setSelectedBilan(null);onUpdateBilan();}}/>}
-    <div style={{background:'linear-gradient(150deg,#0B1437 0%,#162057 55%,#1D3086 100%)',padding:'22px 20px 0',boxShadow:'0 4px 24px rgba(11,20,55,0.3)'}}>
+    <div style={{background:'linear-gradient(150deg,#0B1437 0%,#162057 55%,#1D3086 100%)',padding:'22px 20px 0',boxShadow:'0 4px 24px rgba(11,20,55,0.3)',position:'sticky',top:0,zIndex:60}}>
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:16}}>
         <div style={{display:'flex',alignItems:'center',gap:10}}><img src={LOGO_ICON_SRC} alt="Orizcore" style={{height:36,borderRadius:"50%"}}/><div><p style={{color:'rgba(255,255,255,0.65)',fontSize:11}}>Tableau de bord</p>{params?.prenom&&<p style={{color:'white',fontSize:15,fontWeight:700,marginTop:2}}>Bonjour {params.prenom} 👋</p>}</div></div>
-        <button onClick={onDeconnexion} style={{background:'rgba(255,255,255,0.15)',border:'none',color:'white',borderRadius:12,padding:'8px 14px',cursor:'pointer',fontSize:13,fontWeight:600}}>🔓 Déconnexion</button>
+        <button onClick={()=>tryLeave(onDeconnexion)} style={{background:'rgba(255,255,255,0.15)',border:'none',color:'white',borderRadius:12,padding:'8px 14px',cursor:'pointer',fontSize:13,fontWeight:600}}>🔓 Déconnexion</button>
       </div>
-      <div style={{display:'flex',gap:6,paddingBottom:12}}>
-        {[['score','🏠 Résumé'],['graphiques','📊 Données'],['badges','🏅 Badges']].map(([k,l])=><button key={k} onClick={()=>setActiveTab(k)} style={{padding:'7px 14px',borderRadius:20,border:'none',cursor:'pointer',fontSize:12,fontWeight:600,whiteSpace:'nowrap',background:activeTab===k?'white':'rgba(255,255,255,0.15)',color:activeTab===k?'#0B1437':'white',transition:'all 0.2s'}}>{l}</button>)}
+      <div ref={tabsRef} style={{display:'flex',gap:6,paddingBottom:12,overflowX:'auto',scrollbarWidth:'none'}}>
+        {TAB_LIST.map(([k,l])=><button key={k} data-active={activeTab===k?'1':'0'} onClick={()=>{if(k!==activeTab)tryLeave(()=>setActiveTab(k));}} style={{padding:'7px 12px',flexShrink:0,borderRadius:20,border:'none',cursor:'pointer',fontSize:12,fontWeight:600,whiteSpace:'nowrap',background:activeTab===k?'white':'rgba(255,255,255,0.15)',color:activeTab===k?'#0B1437':'white',transition:'all 0.2s'}}>{l}</button>)}
       </div>
     </div>
-    <div style={{padding:'16px 16px'}}>
+    <div onTouchStart={onSwipeStart} onTouchEnd={onSwipeEnd} style={{padding:'16px 16px',minHeight:'60vh'}}>
       {activeTab==='score'&&(!last?(
         <Card className="pop" style={{textAlign:'center',padding:'40px 24px'}}>
           <div style={{fontSize:52,marginBottom:12}}>🚀</div><h2 style={{fontSize:18,fontWeight:700,marginBottom:8}}>Prêt à démarrer ?</h2>
@@ -2073,7 +2159,7 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
             </div>
           </Card>
           <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:14}}>
-            {[['Patrimoine',fmt(patrimoine),prev&&(patrimoine>=prev.compte_courant+prev.epargne+prev.placement?'▲ Progression':'▼ En baisse')],['Épargne ce mois',fmt(deltaEp),params?.objectif_epargne>0?`Obj. ${fmt(params.objectif_epargne)}`:null],['Compte courant',fmt(last.compte_courant),null],['Placement ce mois',fmt(deltaPl),params?.objectif_investissement>0?`Obj. ${fmt(params.objectif_investissement)}`:null]]
+            {[['Patrimoine',fmt(patrimoine),prev&&(patrimoine>=bilanParts(prev).total?'▲ Progression':'▼ En baisse')],['Épargne ce mois',fmt(deltaEp),params?.objectif_epargne>0?`Obj. ${fmt(params.objectif_epargne)}`:null],['Comptes courants',fmt(lastPat.cc),null],['Placement ce mois',fmt(deltaPl),params?.objectif_investissement>0?`Obj. ${fmt(params.objectif_investissement)}`:null]]
               .map(([label,val,sub])=><Card key={label}><p style={{fontSize:11,color:'#94A3B8',fontWeight:700,textTransform:'uppercase',marginBottom:4}}>{label}</p><p style={{fontSize:17,fontWeight:800,color:'#2563EB'}}>{val}</p>{sub&&<p style={{fontSize:11,color:'#64748B',marginTop:3}}>{sub}</p>}</Card>)}
           </div>
 
@@ -2131,7 +2217,7 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
 
           {/* ─── Derniers badges (motivant mais discret, juste après l'historique) ─── */}
           {(()=>{
-            const {badges}=calcBadges(bilans,params);
+            const {badges}=calcBadges(bilans,params,projets);
             const recent=badges.filter(b=>b.ok).slice(-3);
             return recent.length>0&&(
               <Card className="fade-in" style={{marginTop:14}}>
@@ -2163,7 +2249,8 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
         </Card>}
 
       </>}
-      {activeTab==='badges'&&<BadgesSection bilans={bilans} params={params}/>}
+      {(activeTab==='budget'||activeTab==='objectif')&&<ParamsScreen key={paramsKey} embedded forcedTab={activeTab} user={user} params={params} projets={projets} onUpdateProjets={onUpdateProjets} onSave={handleParamsSaved} onBack={()=>{}} onDirtyChange={setDirty} saveRef={saveRef} onCancelSave={()=>{setPendingAction(null);setGuardSaving(false);}}/>}
+      {activeTab==='badges'&&<BadgesSection bilans={bilans} params={params} projets={projets}/>}
     </div>
   </div>);
 }
@@ -2171,7 +2258,7 @@ function DashboardScreen({bilans,params,projets,onAddMonth,onDeconnexion,onUpdat
 function App(){
   const [user,setUser]=useState(null);const [params,setParams]=useState(null);const [bilans,setBilans]=useState([]);
   const [projets,setProjets]=useState([]);
-  const [screen,setScreen]=useState('dashboard');const [loading,setLoading]=useState(true);
+  const [screen,setScreen]=useState('dashboard');const [homeTick,setHomeTick]=useState(0);const guardRef=useRef(null);const guarded=fn=>{if(guardRef.current)guardRef.current(fn);else fn();};const [loading,setLoading]=useState(true);
   const [showTutorial,setShowTutorial]=useState(false);
   const [showPasswordReset,setShowPasswordReset]=useState(false);
   useEffect(()=>{
@@ -2234,13 +2321,13 @@ function App(){
   if(!params) return <OnboardingFlow user={user} onSave={p=>{setParams(p);setScreen('dashboard');setShowTutorial(true);}}/>;
   return(<div className="app-shell" style={{position:'relative'}}>
     {showTutorial&&<TutorialOverlay onDone={()=>setShowTutorial(false)}/>}
-    {screen==='dashboard'&&<DashboardScreen bilans={bilans} params={params} projets={projets} onAddMonth={()=>setScreen('add')} onDeconnexion={handleDeconnexion} onUpdateBilan={()=>loadData(user.id)}/>}
+    {screen==='dashboard'&&<DashboardScreen bilans={bilans} params={params} projets={projets} onAddMonth={()=>setScreen('add')} onDeconnexion={handleDeconnexion} onUpdateBilan={()=>loadData(user.id)} user={user} onUpdateProjets={()=>loadData(user.id)} onSaveParams={p=>setParams(p)} homeTick={homeTick} registerGuard={fn=>{guardRef.current=fn;}}/>}
     {screen==='add'&&<AddMonthScreen user={user} bilans={bilans} params={params} projets={projets} onSave={async()=>{await loadData(user.id);setScreen('dashboard');}} onBack={()=>setScreen('dashboard')}/>}
     {screen==='params'&&<ParamsScreen user={user} params={params} projets={projets} onSave={p=>{setParams(p);setScreen('dashboard');}} onUpdateProjets={()=>loadData(user.id)} onBack={()=>setScreen('dashboard')}/>}
     {screen==='dashboard'&&<div style={{position:'sticky',bottom:0,width:'100%',background:'rgba(255,255,255,0.97)',backdropFilter:'blur(12px)',WebkitBackdropFilter:'blur(12px)',borderTop:'1px solid rgba(11,20,55,0.07)',padding:'10px 0 max(10px,env(safe-area-inset-bottom))',display:'flex',zIndex:100,boxShadow:'0 -4px 20px rgba(11,20,55,0.07)'}}>
-      <button onClick={()=>setScreen('dashboard')} style={{flex:1,background:'none',border:'none',cursor:'pointer',padding:'6px 0',display:'flex',flexDirection:'column',alignItems:'center',gap:3}}><span style={{fontSize:20}}>📊</span><span style={{fontSize:10,fontWeight:700,color:'#0B1437',letterSpacing:'0.3px'}}>Tableau de bord</span></button>
-      <div style={{flex:1,display:'flex',justifyContent:'center',alignItems:'center',paddingBottom:4}}><button onClick={()=>setScreen('add')} style={{width:52,height:52,borderRadius:26,background:'#D4A017',border:'none',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 4px 16px rgba(212,160,23,0.45)',fontSize:24,color:'white',fontWeight:700}}>+</button></div>
-      <button onClick={()=>setScreen('params')} style={{flex:1,background:'none',border:'none',cursor:'pointer',padding:'6px 0',display:'flex',flexDirection:'column',alignItems:'center',gap:3}}><span style={{fontSize:20}}>⚙️</span><span style={{fontSize:10,fontWeight:700,color:'#0B1437',letterSpacing:'0.3px'}}>Paramètres</span></button>
+      <button onClick={()=>guarded(()=>{setScreen('dashboard');setHomeTick(t=>t+1);})} style={{flex:1,background:'none',border:'none',cursor:'pointer',padding:'6px 0',display:'flex',flexDirection:'column',alignItems:'center',gap:3}}><span style={{fontSize:20}}>🏠</span><span style={{fontSize:10,fontWeight:700,color:'#0B1437',letterSpacing:'0.3px'}}>Accueil</span></button>
+      <div style={{flex:1,display:'flex',justifyContent:'center',alignItems:'center',paddingBottom:4}}><button onClick={()=>guarded(()=>setScreen('add'))} style={{width:52,height:52,borderRadius:26,background:'#D4A017',border:'none',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',boxShadow:'0 4px 16px rgba(212,160,23,0.45)',fontSize:24,color:'white',fontWeight:700}}>+</button></div>
+      <button onClick={()=>guarded(()=>setScreen('params'))} style={{flex:1,background:'none',border:'none',cursor:'pointer',padding:'6px 0',display:'flex',flexDirection:'column',alignItems:'center',gap:3}}><span style={{fontSize:20}}>⚙️</span><span style={{fontSize:10,fontWeight:700,color:'#0B1437',letterSpacing:'0.3px'}}>Paramètres</span></button>
     </div>}
   </div>);
 }
