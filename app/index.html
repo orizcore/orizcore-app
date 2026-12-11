@@ -1564,10 +1564,6 @@ function ParamsScreen({user,params,projets,onUpdateProjets,onSave,onBack,embedde
         <ChangePwdCard/>
       </div>}
       {tab==='budget'&&<>
-        <Card style={{marginBottom:14}}>
-          <h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.5px'}}>👤 Mon profil</h3>
-          <InputField label="Prénom (optionnel)" value={prenom} onChange={setPrenom} placeholder="Ex : Thomas"/>
-        </Card>
         <Card style={{marginBottom:14}}><h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.5px'}}>💰 Revenus mensuels</h3><RevenusEditor revenus={revenus} onChange={setRevenus}/></Card>
         <Card style={{marginBottom:14}}><h3 style={{fontSize:14,fontWeight:700,color:'#1E293B',marginBottom:14,textTransform:'uppercase',letterSpacing:'0.5px'}}>🏠 Charges fixes</h3><ChargesEditor charges={charges} onChange={setCharges} revenu={rev}/></Card>
         <Card style={{marginBottom:14}}>
