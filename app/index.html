@@ -286,6 +286,7 @@ function PctRow({emoji,label,pct,onChange,revenu,rest,editable,locked,exactAmoun
 
 
 function GraphDonut({data,label}){
+  const [hovered,setHovered]=useState(null);
   const total=data.reduce((s,d)=>s+d.value,0);
   if(!total) return <div style={{textAlign:'center',padding:'24px 0',color:'#94A3B8',fontSize:13}}>Aucune donnée disponible</div>;
   const R=52,CX=68,CY=68,strokeW=16,SZ=136;
@@ -297,7 +298,6 @@ function GraphDonut({data,label}){
     offset+=pct;
     return arc;
   });
-  const [hovered,setHovered]=useState(null);
   const hoveredItem=hovered!==null?arcs[hovered]:null;
   return(<div>
     <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:14}}>
@@ -430,6 +430,7 @@ function GraphPatrimoine({data}){
 }
 
 
+const CATS_CHARGES=['Loyer','Énergie','Eau','Internet','Téléphone','Assurance','Crédit','Transport','Alimentation','Santé','Abonnements','Autre'];
 const CATS_REVENUS=['Salaire','CAF','Pension alimentaire','Allocations','Loyers perçus','Auto-entrepreneur','Freelance','Retraite','Autre'];
 
 function RevenusEditor({revenus,onChange}){
@@ -2042,7 +2043,7 @@ function AddMonthScreen({user,bilans,params,projets,onSave,onBack}){
 }
 
 const TAB_LIST=[['score','🏠 Accueil'],['graphiques','📊 Données'],['budget','💰 Budget'],['objectif','🎯 Projets'],['badges','🏅 Badges']];
-function DashboardScreen({bilans,params,projets,user,onAddMonth,onDeconnexion,onUpdateBilan,onUpdateProjets,onSaveParams,homeTick,registerGuard}){
+function DashboardScreen({bilans,params,projets,projetsDone,user,onAddMonth,onDeconnexion,onUpdateBilan,onUpdateProjets,onSaveParams,homeTick,registerGuard}){
   const [activeTab,setActiveTab]=useState('score');
   const [selectedBilan,setSelectedBilan]=useState(null);
   useEffect(()=>{if(homeTick>0){setActiveTab('score');setSelectedBilan(null);window.scrollTo({top:0,behavior:'smooth'});}},[homeTick]);
@@ -2217,7 +2218,7 @@ function DashboardScreen({bilans,params,projets,user,onAddMonth,onDeconnexion,on
 
           {/* ─── Derniers badges (motivant mais discret, juste après l'historique) ─── */}
           {(()=>{
-            const {badges}=calcBadges(bilans,params,projets);
+            const {badges}=calcBadges(bilans,params,[...(projets||[]),...(projetsDone||[])]);
             const recent=badges.filter(b=>b.ok).slice(-3);
             return recent.length>0&&(
               <Card className="fade-in" style={{marginTop:14}}>
@@ -2250,14 +2251,14 @@ function DashboardScreen({bilans,params,projets,user,onAddMonth,onDeconnexion,on
 
       </>}
       {(activeTab==='budget'||activeTab==='objectif')&&<ParamsScreen key={paramsKey} embedded forcedTab={activeTab} user={user} params={params} projets={projets} onUpdateProjets={onUpdateProjets} onSave={handleParamsSaved} onBack={()=>{}} onDirtyChange={setDirty} saveRef={saveRef} onCancelSave={()=>{setPendingAction(null);setGuardSaving(false);}}/>}
-      {activeTab==='badges'&&<BadgesSection bilans={bilans} params={params} projets={projets}/>}
+      {activeTab==='badges'&&<BadgesSection bilans={bilans} params={params} projets={[...(projets||[]),...(projetsDone||[])]}/>}
     </div>
   </div>);
 }
 
 function App(){
   const [user,setUser]=useState(null);const [params,setParams]=useState(null);const [bilans,setBilans]=useState([]);
-  const [projets,setProjets]=useState([]);
+  const [projets,setProjets]=useState([]);const [projetsDone,setProjetsDone]=useState([]);
   const [screen,setScreen]=useState('dashboard');const [homeTick,setHomeTick]=useState(0);const guardRef=useRef(null);const guarded=fn=>{if(guardRef.current)guardRef.current(fn);else fn();};const [loading,setLoading]=useState(true);
   const [showTutorial,setShowTutorial]=useState(false);
   const [showPasswordReset,setShowPasswordReset]=useState(false);
@@ -2288,7 +2289,7 @@ function App(){
         setLoading(false);
       }
       if(event==='SIGNED_OUT'){
-        setUser(null);setParams(null);setBilans([]);setProjets([]);setScreen('dashboard');
+        setUser(null);setParams(null);setBilans([]);setProjets([]);setProjetsDone([]);setScreen('dashboard');
       }
       if(event==='PASSWORD_RECOVERY'){
         // Intercepter le lien de reset : empêcher la connexion auto
@@ -2299,14 +2300,14 @@ function App(){
     });
     return()=>subscription.unsubscribe();
   },[]);
-  async function loadData(uid){const{data:p}=await supabase.from('params').select().eq('user_id',uid).single();setParams(p);const{data:b}=await supabase.from('bilans').select().eq('user_id',uid).order('mois');setBilans(b||[]);const{data:pr}=await supabase.from('projets').select().eq('user_id',uid).eq('accompli',false).order('created_at');setProjets(pr||[]);}
+  async function loadData(uid){const{data:p}=await supabase.from('params').select().eq('user_id',uid).single();setParams(p);const{data:b}=await supabase.from('bilans').select().eq('user_id',uid).order('mois');setBilans(b||[]);const{data:pr}=await supabase.from('projets').select().eq('user_id',uid).order('created_at');setProjets((pr||[]).filter(x=>!x.accompli));setProjetsDone((pr||[]).filter(x=>x.accompli));}
   async function handleConnect(u){
     if(!u) return;
     setUser(u);
     await loadData(u.id);
     setLoading(false);
   }
-  async function handleDeconnexion(){await supabase.auth.signOut();setUser(null);setParams(null);setBilans([]);setProjets([]);setScreen('dashboard');}
+  async function handleDeconnexion(){await supabase.auth.signOut();setUser(null);setParams(null);setBilans([]);setProjets([]);setProjetsDone([]);setScreen('dashboard');}
   if(loading) return(
   <div style={{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',
     background:'linear-gradient(160deg,#0B1437 0%,#162057 60%,#2563EB 100%)'}}>
@@ -2321,7 +2322,7 @@ function App(){
   if(!params) return <OnboardingFlow user={user} onSave={p=>{setParams(p);setScreen('dashboard');setShowTutorial(true);}}/>;
   return(<div className="app-shell" style={{position:'relative'}}>
     {showTutorial&&<TutorialOverlay onDone={()=>setShowTutorial(false)}/>}
-    {screen==='dashboard'&&<DashboardScreen bilans={bilans} params={params} projets={projets} onAddMonth={()=>setScreen('add')} onDeconnexion={handleDeconnexion} onUpdateBilan={()=>loadData(user.id)} user={user} onUpdateProjets={()=>loadData(user.id)} onSaveParams={p=>setParams(p)} homeTick={homeTick} registerGuard={fn=>{guardRef.current=fn;}}/>}
+    {screen==='dashboard'&&<DashboardScreen bilans={bilans} params={params} projets={projets} projetsDone={projetsDone} onAddMonth={()=>setScreen('add')} onDeconnexion={handleDeconnexion} onUpdateBilan={()=>loadData(user.id)} user={user} onUpdateProjets={()=>loadData(user.id)} onSaveParams={p=>setParams(p)} homeTick={homeTick} registerGuard={fn=>{guardRef.current=fn;}}/>}
     {screen==='add'&&<AddMonthScreen user={user} bilans={bilans} params={params} projets={projets} onSave={async()=>{await loadData(user.id);setScreen('dashboard');}} onBack={()=>setScreen('dashboard')}/>}
     {screen==='params'&&<ParamsScreen user={user} params={params} projets={projets} onSave={p=>{setParams(p);setScreen('dashboard');}} onUpdateProjets={()=>loadData(user.id)} onBack={()=>setScreen('dashboard')}/>}
     {screen==='dashboard'&&<div style={{position:'sticky',bottom:0,width:'100%',background:'rgba(255,255,255,0.97)',backdropFilter:'blur(12px)',WebkitBackdropFilter:'blur(12px)',borderTop:'1px solid rgba(11,20,55,0.07)',padding:'10px 0 max(10px,env(safe-area-inset-bottom))',display:'flex',zIndex:100,boxShadow:'0 -4px 20px rgba(11,20,55,0.07)'}}>
